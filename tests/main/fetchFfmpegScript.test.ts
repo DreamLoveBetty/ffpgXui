@@ -8,6 +8,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 const execFileAsync = promisify(execFile);
 const SCRIPT_PATH = resolve(process.cwd(), 'scripts/fetch-ffmpeg.mjs');
+const SUPPORTED_TARGETS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64']);
+
+function resolveTestTarget(): { target: string; isNativeHostTarget: boolean } {
+  const rawHostTarget = `${process.platform}-${process.arch}`;
+  const target = SUPPORTED_TARGETS.has(rawHostTarget) ? rawHostTarget : 'darwin-x64';
+  return { target, isNativeHostTarget: rawHostTarget === target };
+}
 
 async function runFetchScript(
   args: string[]
@@ -98,9 +105,9 @@ describe('scripts/fetch-ffmpeg.mjs', () => {
     const outDir = join(root, 'out-bin');
     await mkdir(localDir, { recursive: true });
 
-    const hostTarget = `${process.platform}-${process.arch}`;
-    const ffmpegName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
-    const ffprobeName = process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe';
+    const { target, isNativeHostTarget } = resolveTestTarget();
+    const ffmpegName = target === 'win32-x64' ? 'ffmpeg.exe' : 'ffmpeg';
+    const ffprobeName = target === 'win32-x64' ? 'ffprobe.exe' : 'ffprobe';
 
     const ffmpegScript = '#!/bin/sh\necho "ffmpeg version 9.0.1-static-test"\n';
     const ffprobeScript = '#!/bin/sh\necho "ffprobe version 9.0.1-static-test"\n';
@@ -113,7 +120,7 @@ describe('scripts/fetch-ffmpeg.mjs', () => {
 
     const copyRes = await runFetchScript([
       '--target',
-      hostTarget,
+      target,
       '--local-dir',
       localDir,
       '--out-dir',
@@ -126,15 +133,19 @@ describe('scripts/fetch-ffmpeg.mjs', () => {
       target: string;
       manifestPath: string;
       binaries: {
-        ffmpeg: { sha256: string; versionLine: string };
-        ffprobe: { sha256: string; versionLine: string };
+        ffmpeg: { sha256: string; versionLine: string | null };
+        ffprobe: { sha256: string; versionLine: string | null };
       };
     };
     expect(copyReport.verified).toBe(true);
-    expect(copyReport.target).toBe(hostTarget);
+    expect(copyReport.target).toBe(target);
     expect(copyReport.binaries.ffmpeg.sha256).toBe(sha256Hex(ffmpegScript));
     expect(copyReport.binaries.ffprobe.sha256).toBe(sha256Hex(ffprobeScript));
-    expect(copyReport.binaries.ffmpeg.versionLine).toContain('ffmpeg');
+    if (isNativeHostTarget) {
+      expect(copyReport.binaries.ffmpeg.versionLine).toContain('ffmpeg');
+    } else {
+      expect(copyReport.binaries.ffmpeg.versionLine).toBeNull();
+    }
 
     const manifest = JSON.parse(await readFile(join(outDir, 'manifest.json'), 'utf8')) as {
       schemaVersion: number;
@@ -148,7 +159,7 @@ describe('scripts/fetch-ffmpeg.mjs', () => {
 
     const verifyRes = await runFetchScript([
       '--target',
-      hostTarget,
+      target,
       '--out-dir',
       outDir,
       '--verify-only'
@@ -166,16 +177,16 @@ describe('scripts/fetch-ffmpeg.mjs', () => {
     await mkdir(partialLocal, { recursive: true });
     await mkdir(emptyOut, { recursive: true });
 
-    const hostTarget = `${process.platform}-${process.arch}`;
-    const ffmpegName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
-    const ffprobeName = process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe';
+    const { target } = resolveTestTarget();
+    const ffmpegName = target === 'win32-x64' ? 'ffmpeg.exe' : 'ffmpeg';
+    const ffprobeName = target === 'win32-x64' ? 'ffprobe.exe' : 'ffprobe';
 
     // Only write ffmpeg, omit ffprobe
     await writeFile(join(partialLocal, ffmpegName), '#!/bin/sh\necho "ffmpeg version 1.0"\n', 'utf8');
 
     const missingLocalRes = await runFetchScript([
       '--target',
-      hostTarget,
+      target,
       '--local-dir',
       partialLocal,
       '--out-dir',
@@ -186,7 +197,7 @@ describe('scripts/fetch-ffmpeg.mjs', () => {
 
     const missingOutRes = await runFetchScript([
       '--target',
-      hostTarget,
+      target,
       '--out-dir',
       emptyOut,
       '--verify-only'
@@ -198,7 +209,7 @@ describe('scripts/fetch-ffmpeg.mjs', () => {
     await writeFile(join(partialLocal, ffprobeName), '#!/bin/sh\necho "ffprobe version 1.0"\n', 'utf8');
     const staged = await runFetchScript([
       '--target',
-      hostTarget,
+      target,
       '--local-dir',
       partialLocal,
       '--out-dir',
@@ -209,7 +220,7 @@ describe('scripts/fetch-ffmpeg.mjs', () => {
     await writeFile(join(outDir, ffmpegName), '#!/bin/sh\necho "ffmpeg version tampered"\n', 'utf8');
     const tamperedVerify = await runFetchScript([
       '--target',
-      hostTarget,
+      target,
       '--out-dir',
       outDir,
       '--verify-only'

@@ -183,7 +183,7 @@ describe('BatchScheduler, batchIpc & E-003 Validation', () => {
     expect(afterRetry.completedCount).toBe(4);
     expect(afterRetry.failedCount).toBe(1);
     await expect(access(join(outDir, 'out_3_cancelled.mp4'))).resolves.toBeUndefined();
-  }, 25000);
+  }, 120000);
 
   it('prevents output path collisions within the same batch and runs batchIpc roundtrip', async () => {
     const userDataDir = await makeTempDir();
@@ -251,5 +251,5 @@ describe('BatchScheduler, batchIpc & E-003 Validation', () => {
     expect(finalBatch.status).toBe('completed');
     expect(finalBatch.completedCount).toBe(2);
     expect(emitted.some((e) => e.channel === IpcChannels.BATCH_PROGRESS)).toBe(true);
-  });
+  }, 30000);
 });

@@ -8,6 +8,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 const execFileAsync = promisify(execFile);
 const SCRIPT_PATH = resolve(process.cwd(), 'scripts/fetch-ytdlp.mjs');
+const SUPPORTED_TARGETS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64']);
+
+function resolveTestTarget(): { target: string; isNativeHostTarget: boolean } {
+  const rawHostTarget = `${process.platform}-${process.arch}`;
+  const target = SUPPORTED_TARGETS.has(rawHostTarget) ? rawHostTarget : 'darwin-x64';
+  return { target, isNativeHostTarget: rawHostTarget === target };
+}
 
 async function runFetchYtDlpScript(
   args: string[]
@@ -125,9 +132,9 @@ describe('scripts/fetch-ytdlp.mjs', () => {
     const outDir = join(root, 'out-bin');
     await mkdir(localDir, { recursive: true });
 
-    const hostTarget = `${process.platform}-${process.arch}`;
-    const ytName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
-    const denoName = process.platform === 'win32' ? 'deno.exe' : 'deno';
+    const { target, isNativeHostTarget } = resolveTestTarget();
+    const ytName = target === 'win32-x64' ? 'yt-dlp.exe' : 'yt-dlp';
+    const denoName = target === 'win32-x64' ? 'deno.exe' : 'deno';
 
     const ytScript = '#!/bin/sh\necho "2026.01.31"\n';
     const denoScript = '#!/bin/sh\necho "deno 2.3.1 (release, aarch64-apple-darwin)"\n';
@@ -141,7 +148,7 @@ describe('scripts/fetch-ytdlp.mjs', () => {
 
     const stageRes = await runFetchYtDlpScript([
       '--target',
-      hostTarget,
+      target,
       '--local-dir',
       localDir,
       '--out-dir',
@@ -153,16 +160,21 @@ describe('scripts/fetch-ytdlp.mjs', () => {
       verified: boolean;
       target: string;
       binaries: {
-        ytDlp: { sha256: string; versionLine: string };
-        deno: { sha256: string; versionLine: string };
+        ytDlp: { sha256: string; versionLine: string | null };
+        deno: { sha256: string; versionLine: string | null };
       };
     };
     expect(report.verified).toBe(true);
-    expect(report.target).toBe(hostTarget);
+    expect(report.target).toBe(target);
     expect(report.binaries.ytDlp.sha256).toBe(sha256Hex(ytScript));
     expect(report.binaries.deno.sha256).toBe(sha256Hex(denoScript));
-    expect(report.binaries.ytDlp.versionLine).toBe('2026.01.31');
-    expect(report.binaries.deno.versionLine).toContain('deno');
+    if (isNativeHostTarget) {
+      expect(report.binaries.ytDlp.versionLine).toBe('2026.01.31');
+      expect(report.binaries.deno.versionLine).toContain('deno');
+    } else {
+      expect(report.binaries.ytDlp.versionLine).toBeNull();
+      expect(report.binaries.deno.versionLine).toBeNull();
+    }
 
     const manifest = JSON.parse(await readFile(join(outDir, 'ytdlp-manifest.json'), 'utf8')) as {
       schemaVersion: number;
@@ -174,7 +186,7 @@ describe('scripts/fetch-ytdlp.mjs', () => {
 
     const verifyRes = await runFetchYtDlpScript([
       '--target',
-      hostTarget,
+      target,
       '--out-dir',
       outDir,
       '--verify-only'
@@ -185,7 +197,7 @@ describe('scripts/fetch-ytdlp.mjs', () => {
     await writeFile(join(outDir, ytName), '#!/bin/sh\necho "2026.99.99"\n', 'utf8');
     const tampered = await runFetchYtDlpScript([
       '--target',
-      hostTarget,
+      target,
       '--out-dir',
       outDir,
       '--verify-only'
