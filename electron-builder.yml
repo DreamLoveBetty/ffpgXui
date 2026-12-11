@@ -1,0 +1,68 @@
+appId: com.ffpgxui.app
+productName: ffpgXui
+copyright: Copyright © 2026 ffpgXui Contributors (GPL-3.0-only)
+asar: true
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - out/**/*
+  - package.json
+  - "!node_modules/**/*"
+
+extraResources:
+  - from: LICENSE
+    to: licenses/LICENSE
+  - from: THIRD_PARTY_NOTICES.md
+    to: licenses/THIRD_PARTY_NOTICES.md
+  - from: build/trayTemplate.png
+    to: icons/trayTemplate.png
+  - from: build/trayTemplate@2x.png
+    to: icons/trayTemplate@2x.png
+  - from: build/icon.png
+    to: icons/icon.png
+
+mac:
+  icon: build/icon.icns
+  category: public.app-category.video
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  extraResources:
+    - from: resources/bin/darwin-${arch}
+      to: bin/darwin-${arch}
+      filter:
+        - "**/*"
+
+dmg:
+  title: ffpgXui ${version}
+  artifactName: ffpgXui-${version}-mac-${arch}.dmg
+
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+  extraResources:
+    - from: resources/bin/win32-${arch}
+      to: bin/win32-${arch}
+      filter:
+        - "**/*"
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  license: LICENSE
+  language: "2052"
+  installerLanguages:
+    - zh_CN
+  artifactName: ffpgXui-${version}-win-${arch}-setup.exe

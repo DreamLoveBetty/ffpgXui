@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+out/
+dist/
+release/
+
+# Bundled static binaries (fetched per target platform)
+resources/bin/
+
+# Logs & temp artifacts
+*.log
+npm-debug.log*
+pnpm-debug.log*
+*.ffpgx.tmp.*
+
+# Coverage & test output
+coverage/
+.vitest/
+test-results/
+playwright-report/
+*.tsbuildinfo
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# Environment
+.env
+.env.*
+!.env.example

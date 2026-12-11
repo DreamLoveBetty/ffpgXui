@@ -1,0 +1,590 @@
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  CookieSessionManager,
+  formatNetscapeCookies,
+  hasPlatformAuthCookies
+} from '@main/download/cookieSessionManager';
+import {
+  DownloadBinaryResolver,
+  parseJsRuntimeVersion,
+  parseYtDlpVersion
+} from '@main/download/downloadBinaryResolver';
+import { translateDownloadError } from '@main/download/downloadErrorTranslator';
+import {
+  buildYtDlpDownloadArgs,
+  DownloadManager,
+  parseYtDlpProgressLine
+} from '@main/download/downloadManager';
+import { DownloadStore } from '@main/download/downloadStore';
+import {
+  detectPlatformFromExtractor,
+  detectPlatformFromUrl,
+  extractUrlsFromText
+} from '@main/download/platformDetector';
+import { DEFAULT_APP_SETTINGS, type AppSettings } from '@shared/types';
+
+describe('Online Download Engine (platformDetector, errorTranslator, cookies, resolver, manager)', () => {
+  const tempDirs: string[] = [];
+
+  async function makeTempDir(): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), 'ffpgx-download-test-'));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  afterEach(async () => {
+    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+
+  it('extracts URLs from mixed Chinese share text and detects all 4 supported platforms', () => {
+    const mixedInput = [
+      '78 某博主发布了一篇小红书笔记，快来看吧！ 😆 http://xhslink.com/a/abcDEF123，复制本条信息打开【小红书】App',
+      '【绝美风景4K】 https://b23.tv/BV1xx411c7m9！',
+      'Check this clip: https://x.com/example_user/status/1900000000000000001.',
+      'https://youtu.be/dQw4w9WgXcQ?si=test',
+      'https://example.com/not-supported'
+    ].join('\n');
+
+    const urls = extractUrlsFromText(mixedInput);
+    expect(urls).toEqual([
+      'http://xhslink.com/a/abcDEF123',
+      'https://b23.tv/BV1xx411c7m9',
+      'https://x.com/example_user/status/1900000000000000001',
+      'https://youtu.be/dQw4w9WgXcQ?si=test',
+      'https://example.com/not-supported'
+    ]);
+
+    expect(detectPlatformFromUrl(urls[0])).toBe('xiaohongshu');
+    expect(detectPlatformFromUrl(urls[1])).toBe('bilibili');
+    expect(detectPlatformFromUrl(urls[2])).toBe('x');
+    expect(detectPlatformFromUrl(urls[3])).toBe('youtube');
+    expect(detectPlatformFromUrl(urls[4])).toBeNull();
+
+    expect(detectPlatformFromExtractor('YoutubeTab')).toBe('youtube');
+    expect(detectPlatformFromExtractor('Twitter')).toBe('x');
+    expect(detectPlatformFromExtractor('BiliBiliBangumi')).toBe('bilibili');
+    expect(detectPlatformFromExtractor('XiaoHongShu')).toBe('xiaohongshu');
+  });
+
+  it('classifies auth-required errors vs network/JS-runtime errors accurately', () => {
+    const ytBot = translateDownloadError(
+      "ERROR: [youtube] xyz: Sign in to confirm you're not a bot.",
+      'youtube',
+      false
+    );
+    expect(ytBot.requiresAuth).toBe(true);
+    expect(ytBot.error.code).toBe('DOWNLOAD_AUTH_REQUIRED');
+
+    const xNsfw = translateDownloadError(
+      'ERROR: [twitter] 123: NSFW tweet requires login',
+      'x',
+      false
+    );
+    expect(xNsfw.requiresAuth).toBe(true);
+    expect(xNsfw.error.code).toBe('DOWNLOAD_AUTH_REQUIRED');
+
+    const xhsBlocked = translateDownloadError(
+      'ERROR: [XiaoHongShu] 6411cf99: Unable to extract initial state',
+      'xiaohongshu',
+      false
+    );
+    expect(xhsBlocked.requiresAuth).toBe(true);
+    expect(xhsBlocked.error.suggestion).toContain('xsec_token');
+
+    const proxyErr = translateDownloadError(
+      'ERROR: Unable to download webpage: <urlopen error timed out>',
+      'youtube',
+      false
+    );
+    expect(proxyErr.requiresAuth).toBe(false);
+    expect(proxyErr.error.code).toBe('DOWNLOAD_NETWORK_ERROR');
+  });
+
+  it('formats Netscape cookies.txt and enforces guest-first when platform is unauthenticated', async () => {
+    const root = await makeTempDir();
+    const formatted = formatNetscapeCookies([
+      {
+        domain: '.bilibili.com',
+        path: '/',
+        secure: true,
+        httpOnly: true,
+        expirationDate: 1900000000,
+        name: 'SESSDATA',
+        value: 'secret_sess_123'
+      }
+    ]);
+    expect(formatted).toContain('# Netscape HTTP Cookie File');
+    expect(formatted).toContain('#HttpOnly_.bilibili.com\tTRUE\t/\tTRUE\t1900000000\tSESSDATA\tsecret_sess_123');
+    expect(
+      hasPlatformAuthCookies('bilibili', [
+        { name: 'SESSDATA', domain: '.bilibili.com', value: 'abc' }
+      ])
+    ).toBe(true);
+    expect(
+      hasPlatformAuthCookies('x', [{ name: 'SESSDATA', domain: '.bilibili.com', value: 'abc' }])
+    ).toBe(false);
+
+    const cookieManager = new CookieSessionManager({
+      configDir: join(root, 'config'),
+      cacheDir: join(root, 'cache')
+    });
+    await cookieManager.load();
+
+    // Guest-first: unauthenticated platform returns null so yt-dlp runs without --cookies
+    expect(await cookieManager.exportCookiesForTask('bilibili')).toBeNull();
+
+    // Import cookies.txt manually -> now returns path
+    const manualFile = join(root, 'bili-cookies.txt');
+    await writeFile(manualFile, formatted, 'utf8');
+    const state = await cookieManager.importCookiesFile('bilibili', manualFile);
+    expect(state.loggedIn).toBe(true);
+    expect(state.authSource).toBe('cookies-file');
+    expect(await cookieManager.exportCookiesForTask('bilibili')).toBe(manualFile);
+    expect(await cookieManager.exportCookiesForTask('youtube')).toBeNull();
+
+    // Logout clears state back to guest mode
+    const loggedOut = await cookieManager.logoutPlatform('bilibili');
+    expect(loggedOut.loggedIn).toBe(false);
+    expect(await cookieManager.exportCookiesForTask('bilibili')).toBeNull();
+  });
+
+  it('resolves yt-dlp & JS runtime in strict priority (custom > user-updated > bundled > path)', async () => {
+    const root = await makeTempDir();
+    const userDataDir = join(root, 'userData');
+    const appRootDir = join(root, 'appRoot');
+    const targetSub = `${process.platform}-${process.arch}`;
+    const ytName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+    const denoName = process.platform === 'win32' ? 'deno.exe' : 'deno';
+
+    const bundledDir = join(appRootDir, 'resources', 'bin', targetSub);
+    const updatedDir = join(userDataDir, 'bin', targetSub);
+    const customDir = join(root, 'custom');
+    await Promise.all([
+      mkdir(bundledDir, { recursive: true }),
+      mkdir(updatedDir, { recursive: true }),
+      mkdir(customDir, { recursive: true })
+    ]);
+
+    await writeFile(join(bundledDir, ytName), '#!/bin/sh\necho "2026.01.01"\n', 'utf8');
+    await writeFile(join(bundledDir, denoName), '#!/bin/sh\necho "deno 2.2.0"\n', 'utf8');
+    await writeFile(join(updatedDir, ytName), '#!/bin/sh\necho "2026.02.15"\n', 'utf8');
+    await writeFile(join(customDir, ytName), '#!/bin/sh\necho "2026.03.20"\n', 'utf8');
+
+    if (process.platform !== 'win32') {
+      await chmod(join(bundledDir, ytName), 0o755);
+      await chmod(join(bundledDir, denoName), 0o755);
+      await chmod(join(updatedDir, ytName), 0o755);
+      await chmod(join(customDir, ytName), 0o755);
+    }
+
+    const resolver = new DownloadBinaryResolver({
+      userDataDir,
+      isPackaged: false,
+      appRootPath: appRootDir,
+      pathEnv: '',
+      extraPathDirs: []
+    });
+
+    // 1. Custom wins over user-updated & bundled
+    const customStatus = await resolver.resolve({
+      customYtDlpPath: join(customDir, ytName),
+      ffmpegPath: '/fake/ffmpeg'
+    });
+    expect(customStatus.resolved).toBe(true);
+    expect(customStatus.ytDlpSource).toBe('custom');
+    expect(customStatus.ytDlpVersion).toBe('2026.03.20');
+    expect(customStatus.jsRuntimeKind).toBe('deno');
+    expect(customStatus.jsRuntimeSource).toBe('bundled');
+
+    // 2. Without custom, user-updated wins over bundled
+    const updatedStatus = await resolver.resolve({ forceRefresh: true });
+    expect(updatedStatus.ytDlpSource).toBe('user-updated');
+    expect(updatedStatus.ytDlpVersion).toBe('2026.02.15');
+
+    expect(parseYtDlpVersion('2026.01.31\n')).toBe('2026.01.31');
+    expect(parseJsRuntimeVersion('deno 2.3.1 (release)')).toEqual({
+      kind: 'deno',
+      version: '2.3.1'
+    });
+  });
+
+  it('builds yt-dlp CLI arguments and parses progress lines properly', () => {
+    const args = buildYtDlpDownloadArgs({
+      url: 'https://www.youtube.com/watch?v=abc123',
+      outputDir: '/tmp/downloads/YouTube',
+      qualityPreset: '1080p',
+      downloadSubtitles: true,
+      ffmpegPath: '/app/bin/ffmpeg',
+      jsRuntimeKind: 'deno',
+      jsRuntimePath: '/app/bin/deno',
+      proxyMode: 'custom',
+      proxyUrl: 'http://127.0.0.1:7890',
+      cookiesFilePath: null
+    });
+
+    expect(args).toContain('--ffmpeg-location');
+    expect(args).toContain('/app/bin');
+    expect(args).toContain('--js-runtimes');
+    expect(args).toContain('deno:/app/bin/deno');
+    expect(args).toContain('--proxy');
+    expect(args).toContain('http://127.0.0.1:7890');
+    expect(args).toContain('--no-simulate');
+    expect(args).toContain('--newline');
+    expect(args).toContain('--progress');
+    expect(args).toContain('postprocess:FFPGX_POSTPROCESS:%(progress.status)s|%(progress.postprocessor)s');
+    expect(args).not.toContain('--cookies');
+    expect(args).toContain('--embed-subs');
+
+    const parsed = parseYtDlpProgressLine(
+      'FFPGX_PROGRESS: 64.5%|64500000|100000000|NA|8.20MiB/s|00:04'
+    );
+    expect(parsed).toEqual({
+      percent: 64.5,
+      downloadedBytes: 64500000,
+      totalBytes: 100000000,
+      speedText: '8.20MiB/s',
+      etaText: '00:04'
+    });
+
+    // Filters dirty initial metrics ("Unknown B/s", "Unknown", "N/A", "~N/A") and computes byte % fallback
+    expect(
+      parseYtDlpProgressLine('FFPGX_PROGRESS:  0.4%|1024|245760|NA| Unknown B/s|Unknown')
+    ).toEqual({
+      percent: 0.4,
+      downloadedBytes: 1024,
+      totalBytes: 245760
+    });
+    expect(
+      parseYtDlpProgressLine('FFPGX_PROGRESS:NA|250000|NA|1000000|N/A|~N/A')
+    ).toEqual({
+      percent: 25,
+      downloadedBytes: 250000,
+      totalBytes: 1000000
+    });
+  });
+
+  it('tracks multi-stream monotonic progress, filters Unknown metrics, and transitions to merging on stderr FFPGX_POSTPROCESS', async () => {
+    if (process.platform === 'win32') return;
+
+    const root = await makeTempDir();
+    const userDataDir = join(root, 'userData');
+    const downloadsRoot = join(root, 'Downloads');
+    const mockBinDir = join(root, 'mock-bin');
+    await mkdir(mockBinDir, { recursive: true });
+
+    const mockYtDlpPath = join(mockBinDir, 'yt-dlp');
+    const mockScript = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+if (args.includes('--version')) {
+  console.log('2026.01.31');
+  process.exit(0);
+}
+const outIdx = args.indexOf('-o');
+const outTemplate = outIdx >= 0 ? args[outIdx + 1] : '';
+const outDir = path.dirname(outTemplate);
+fs.mkdirSync(outDir, { recursive: true });
+const finalFile = path.join(outDir, 'dual_stream.mp4');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+(async () => {
+  console.log('FFPGX_META_EXTRACTOR:Youtube');
+  console.log('FFPGX_META_TITLE:双流进度测试视频');
+  console.log('FFPGX_META_HEIGHT:1080');
+
+  // Stream 1 (video): 0% -> 45% -> byte-computed 90% -> 100%, starting with Unknown metrics
+  console.log('FFPGX_PROGRESS:  0.5%|500|100000|NA| Unknown B/s|Unknown');
+  await sleep(120);
+  console.log('FFPGX_PROGRESS: 45.0%|45000|100000|NA|2.50MiB/s|00:02');
+  await sleep(120);
+  console.log('FFPGX_PROGRESS:NA|90000|NA|NA|2.80MiB/s|00:01');
+  await sleep(120);
+  console.log('FFPGX_PROGRESS:100.0%|100000|100000|NA|3.00MiB/s|00:00');
+  await sleep(120);
+
+  // Stream 2 (audio): resets to 0% -> 100%, must NOT reset task.progress to 0
+  console.log('FFPGX_PROGRESS:  2.0%|200|10000|NA|1.10MiB/s|00:01');
+  await sleep(120);
+  console.log('FFPGX_PROGRESS:100.0%|10000|10000|NA|1.40MiB/s|00:00');
+  await sleep(120);
+
+  // Postprocess arrives on stderr
+  console.error('FFPGX_POSTPROCESS:started|Merger');
+  await sleep(80);
+  console.error('FFPGX_POSTPROCESS:finished|Merger');
+  fs.writeFileSync(finalFile, 'merged-mp4');
+  console.log('FFPGX_FINAL_PATH:' + finalFile);
+  process.exit(0);
+})();
+`;
+    await writeFile(mockYtDlpPath, mockScript, 'utf8');
+    await chmod(mockYtDlpPath, 0o755);
+
+    const settings: AppSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      customYtDlpPath: mockYtDlpPath,
+      defaultDownloadDir: downloadsRoot,
+      downloadConcurrency: 1,
+      downloadSubfolderByPlatform: true
+    };
+
+    const resolver = new DownloadBinaryResolver({
+      userDataDir,
+      isPackaged: false,
+      appRootPath: root,
+      pathEnv: '',
+      extraPathDirs: []
+    });
+    const cookieManager = new CookieSessionManager({
+      configDir: join(userDataDir, 'config'),
+      cacheDir: join(userDataDir, 'cache')
+    });
+    const downloadStore = new DownloadStore({ configDir: join(userDataDir, 'config') });
+
+    const observed: Array<{
+      status: string;
+      progress: number;
+      speedText?: string;
+      etaText?: string;
+      notice?: string;
+    }> = [];
+
+    const manager = new DownloadManager({
+      binaryResolver: resolver,
+      cookieManager,
+      downloadStore,
+      getSettings: async () => settings,
+      getFfmpegPath: async () => '/fake/bin/ffmpeg',
+      onProgress: (payload) => {
+        if (payload.updatedTask) {
+          observed.push({
+            status: payload.updatedTask.status,
+            progress: payload.updatedTask.progress,
+            speedText: payload.updatedTask.speedText,
+            etaText: payload.updatedTask.etaText,
+            notice: payload.updatedTask.notice
+          });
+        }
+      }
+    });
+
+    const [task] = await manager.enqueueDownloads({
+      rawInput: 'https://www.youtube.com/watch?v=dualstream',
+      qualityPreset: '1080p'
+    });
+
+    await waitUntil(async () => {
+      const { tasks } = await manager.listTasks();
+      return tasks.find((t) => t.id === task.id)?.status === 'completed';
+    });
+
+    const firstDownloading = observed.find((e) => e.status === 'downloading');
+    expect(firstDownloading).toBeDefined();
+    expect(firstDownloading?.progress).toBe(0.5);
+    expect(firstDownloading?.speedText).toBeUndefined();
+    expect(firstDownloading?.etaText).toBeUndefined();
+
+    expect(observed.some((e) => e.speedText && /unknown/i.test(e.speedText))).toBe(false);
+    expect(observed.some((e) => e.etaText && /unknown/i.test(e.etaText))).toBe(false);
+    expect(observed.some((e) => e.progress === 45)).toBe(true);
+    expect(observed.some((e) => e.progress === 90)).toBe(true);
+    expect(observed.some((e) => e.notice === '正在下载伴音轨...')).toBe(true);
+
+    const mergingEvt = observed.find((e) => e.status === 'merging');
+    expect(mergingEvt).toBeDefined();
+    expect(mergingEvt!.progress).toBeGreaterThanOrEqual(95);
+
+    // Monotonic progress check across the whole lifecycle
+    for (let i = 1; i < observed.length; i += 1) {
+      expect(observed[i].progress).toBeGreaterThanOrEqual(observed[i - 1].progress);
+    }
+
+    const finalTask = (await manager.listTasks()).tasks.find((t) => t.id === task.id)!;
+    expect(finalTask.status).toBe('completed');
+    expect(finalTask.progress).toBe(100);
+    expect(finalTask.outputPath).toBe(join(downloadsRoot, 'YouTube', 'dual_stream.mp4'));
+  });
+
+  it('executes guest-first public download, triggers auth_required on private post, and retries with cookies', async () => {
+    if (process.platform === 'win32') return;
+
+    const root = await makeTempDir();
+    const userDataDir = join(root, 'userData');
+    const downloadsRoot = join(root, 'Downloads');
+    const mockBinDir = join(root, 'mock-bin');
+    await mkdir(mockBinDir, { recursive: true });
+
+    const mockYtDlpPath = join(mockBinDir, 'yt-dlp');
+    const argsLogPath = join(root, 'invocations.log');
+
+    // Mock yt-dlp binary supporting:
+    // - `--version`
+    // - `--dump-single-json` (Bilibili guest -> 480p maxHeight)
+    // - public YouTube video -> succeeds without cookies, prints progress & final path
+    // - private X video -> fails with NSFW/login required unless `--cookies` is passed
+    const mockScript = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+if (args.includes('--version')) {
+  console.log('2026.01.31');
+  process.exit(0);
+}
+fs.appendFileSync(${JSON.stringify(argsLogPath)}, JSON.stringify(args) + '\\n');
+const hasCookies = args.includes('--cookies');
+const url = args[args.length - 1] || '';
+
+if (args.includes('--dump-single-json')) {
+  console.log(JSON.stringify({
+    extractor_key: 'BiliBili',
+    title: 'B站公开测试视频',
+    uploader: '测试UP主',
+    duration: 120,
+    thumbnail: 'https://i0.hdslb.com/test.jpg',
+    formats: hasCookies
+      ? [{ format_id: '80', height: 1080, fps: 60, ext: 'mp4', vcodec: 'avc1' }]
+      : [{ format_id: '32', height: 480, fps: 30, ext: 'mp4', vcodec: 'avc1' }]
+  }));
+  process.exit(0);
+}
+
+if (url.includes('x.com') && !hasCookies) {
+  console.error('ERROR: [twitter] 999: NSFW tweet requires login');
+  process.exit(1);
+}
+
+const outIdx = args.indexOf('-o');
+const outTemplate = outIdx >= 0 ? args[outIdx + 1] : '';
+const outDir = path.dirname(outTemplate);
+fs.mkdirSync(outDir, { recursive: true });
+const finalFile = path.join(outDir, url.includes('x.com') ? 'private_x.mp4' : 'public_yt.mp4');
+fs.writeFileSync(finalFile, 'fake-mp4-data');
+
+console.log('FFPGX_META_EXTRACTOR:' + (url.includes('x.com') ? 'Twitter' : 'Youtube'));
+console.log('FFPGX_META_TITLE:' + (url.includes('x.com') ? '受限 X 视频' : '公开 YouTube 视频'));
+console.log('FFPGX_META_AUTHOR:Tester');
+console.log('FFPGX_META_DURATION:42');
+console.log('FFPGX_META_HEIGHT:1080');
+console.log('FFPGX_PROGRESS: 50.0%|500|1000|NA|1.2MiB/s|00:01');
+console.log('[Merger] Merging formats into "' + finalFile + '"');
+console.log('FFPGX_FINAL_PATH:' + finalFile);
+process.exit(0);
+`;
+    await writeFile(mockYtDlpPath, mockScript, 'utf8');
+    await chmod(mockYtDlpPath, 0o755);
+
+    const settings: AppSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      customYtDlpPath: mockYtDlpPath,
+      defaultDownloadDir: downloadsRoot,
+      downloadConcurrency: 2,
+      downloadSubfolderByPlatform: true
+    };
+
+    const resolver = new DownloadBinaryResolver({
+      userDataDir,
+      isPackaged: false,
+      appRootPath: root,
+      pathEnv: '',
+      extraPathDirs: []
+    });
+    const cookieManager = new CookieSessionManager({
+      configDir: join(userDataDir, 'config'),
+      cacheDir: join(userDataDir, 'cache')
+    });
+    const downloadStore = new DownloadStore({ configDir: join(userDataDir, 'config') });
+
+    const manager = new DownloadManager({
+      binaryResolver: resolver,
+      cookieManager,
+      downloadStore,
+      getSettings: async () => settings,
+      getFfmpegPath: async () => '/fake/bin/ffmpeg'
+    });
+
+    // 1. Bilibili guest probe -> detects 480p cap and sets needsLoginForHd = true
+    const biliProbe = await manager.probeUrl('https://www.bilibili.com/video/BV1xx411c7m9');
+    expect(biliProbe.platform).toBe('bilibili');
+    expect(biliProbe.usedAuth).toBe(false);
+    expect(biliProbe.needsLoginForHd).toBe(true);
+    expect(biliProbe.formats[0]?.requiresLogin).toBe(true);
+
+    // 2. Public YouTube download -> succeeds in guest-first mode inside YouTube/ subfolder
+    const [ytTask] = await manager.enqueueDownloads({
+      rawInput: 'https://www.youtube.com/watch?v=pub123',
+      qualityPreset: '1080p'
+    });
+    expect(ytTask.platform).toBe('youtube');
+    expect(ytTask.outputDir).toBe(join(downloadsRoot, 'YouTube'));
+
+    await waitUntil(async () => {
+      const { tasks } = await manager.listTasks();
+      return tasks.find((t) => t.id === ytTask.id)?.status === 'completed';
+    });
+
+    const ytFinal = (await manager.listTasks()).tasks.find((t) => t.id === ytTask.id)!;
+    expect(ytFinal.usedAuth).toBe(false);
+    expect(ytFinal.title).toBe('公开 YouTube 视频');
+    expect(ytFinal.outputPath).toBe(join(downloadsRoot, 'YouTube', 'public_yt.mp4'));
+
+    // 3. Private X post -> fails guest attempt with auth_required
+    const [xTask] = await manager.enqueueDownloads({
+      rawInput: 'https://x.com/private/status/999',
+      qualityPreset: 'best'
+    });
+    expect(xTask.outputDir).toBe(join(downloadsRoot, 'X'));
+
+    await waitUntil(async () => {
+      const { tasks } = await manager.listTasks();
+      return tasks.find((t) => t.id === xTask.id)?.status === 'auth_required';
+    });
+
+    // Import X cookies & retry -> passes --cookies and succeeds!
+    const xCookiesPath = join(root, 'x-cookies.txt');
+    await writeFile(
+      xCookiesPath,
+      formatNetscapeCookies([
+        { domain: '.x.com', path: '/', secure: true, name: 'auth_token', value: 'tok_999' }
+      ]),
+      'utf8'
+    );
+    await cookieManager.importCookiesFile('x', xCookiesPath);
+    await manager.retryTask(xTask.id);
+
+    await waitUntil(async () => {
+      const { tasks } = await manager.listTasks();
+      return tasks.find((t) => t.id === xTask.id)?.status === 'completed';
+    });
+
+    const xFinal = (await manager.listTasks()).tasks.find((t) => t.id === xTask.id)!;
+    expect(xFinal.usedAuth).toBe(true);
+    expect(xFinal.outputPath).toBe(join(downloadsRoot, 'X', 'private_x.mp4'));
+
+    // Verify invocation log confirms guest-first YouTube had NO --cookies, while retried X DID
+    const logLines = (await readFile(argsLogPath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as string[]);
+    const ytInvocation = logLines.find((argv) => argv.includes('https://www.youtube.com/watch?v=pub123'));
+    expect(ytInvocation).toBeDefined();
+    expect(ytInvocation).not.toContain('--cookies');
+
+    const xAuthedInvocation = logLines.find(
+      (argv) => argv.includes('https://x.com/private/status/999') && argv.includes('--cookies')
+    );
+    expect(xAuthedInvocation).toBeDefined();
+  });
+});
+
+async function waitUntil(predicate: () => Promise<boolean>, timeoutMs = 6000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
+}
