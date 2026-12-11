@@ -257,9 +257,32 @@ function parseChecksumForAsset(checksumText, assetName) {
     const match = line.match(/^([a-fA-F0-9]{64})\s+\*?(.+)$/);
     if (!match) continue;
     const [, hash, fileField] = match;
-    const cleanedName = fileField.trim().replace(/^\.\//, '');
-    if (cleanedName === assetName || cleanedName.endsWith(`/${assetName}`)) {
+    const cleanedName = fileField.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (
+      cleanedName.toLowerCase() === assetName.toLowerCase() ||
+      cleanedName.toLowerCase().endsWith(`/${assetName.toLowerCase()}`)
+    ) {
       return hash.toLowerCase();
+    }
+  }
+
+  // PowerShell Get-FileHash multi-line format (e.g. deno-x86_64-pc-windows-msvc.zip.sha256sum)
+  const psHashLine = lines.find((line) => /^Hash\s*:\s*[a-fA-F0-9]{64}$/i.test(line));
+  if (psHashLine) {
+    const psPathLine = lines.find((line) => /^Path\s*:\s*.+$/i.test(line));
+    const normalizedPath = psPathLine
+      ? psPathLine.replace(/^Path\s*:\s*/i, '').trim().replace(/\\/g, '/').toLowerCase()
+      : '';
+    const assetLower = assetName.toLowerCase();
+    if (
+      !psPathLine ||
+      normalizedPath === assetLower ||
+      normalizedPath.endsWith(`/${assetLower}`)
+    ) {
+      const match = psHashLine.match(/^Hash\s*:\s*([a-fA-F0-9]{64})$/i);
+      if (match?.[1]) {
+        return match[1].toLowerCase();
+      }
     }
   }
 
@@ -730,7 +753,10 @@ async function stageFromRemote(spec, mirrorBase, stagingDir, skipDeno, proxyUrl 
 
     const extDeno = join(stagingDir, 'ext-deno');
     await extractZip(denoZipPath, extDeno);
-    const foundDeno = await findFileRecursive(extDeno, (_p, n) => n === spec.deno.binaryName);
+    const foundDeno = await findFileRecursive(
+      extDeno,
+      (_p, n) => n.toLowerCase() === spec.deno.binaryName.toLowerCase()
+    );
     if (!foundDeno) {
       throw new Error(`Extracted ${spec.deno.archiveFileName} did not contain ${spec.deno.binaryName}`);
     }
