@@ -75,7 +75,7 @@ jobs:
   package-macos:
     name: Package macOS DMG (${{ matrix.arch }})
     needs: test
-    runs-on: macos-14
+    runs-on: macos-15
     strategy:
       fail-fast: false
       matrix:

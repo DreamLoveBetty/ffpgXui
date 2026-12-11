@@ -23,7 +23,7 @@ import dns from 'node:dns';
 import { createWriteStream, existsSync } from 'node:fs';
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
@@ -273,16 +273,40 @@ async function downloadText(url) {
 async function extractZip(zipPath, extractDir) {
   await mkdir(extractDir, { recursive: true });
   if (process.platform === 'win32') {
-    await execFileAsync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`
-      ],
-      { windowsHide: true }
-    );
+    const escapedZip = zipPath.replace(/'/g, "''");
+    const escapedDir = extractDir.replace(/'/g, "''");
+    let tarErr = null;
+    try {
+      await execFileAsync('tar.exe', ['-xf', zipPath, '-C', extractDir], {
+        timeout: 180000,
+        windowsHide: true
+      });
+    } catch (err) {
+      tarErr = err;
+    }
+
+    const tarEntries = await readdir(extractDir).catch(() => []);
+    if (tarErr || tarEntries.length === 0) {
+      await rm(extractDir, { recursive: true, force: true }).catch(() => {});
+      await mkdir(extractDir, { recursive: true });
+      await execFileAsync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-Command',
+          `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${escapedZip}', '${escapedDir}')`
+        ],
+        { timeout: 180000, windowsHide: true }
+      );
+    }
+
+    const finalEntries = await readdir(extractDir);
+    if (finalEntries.length === 0) {
+      throw new Error(`Windows archive extraction produced an empty directory for ${zipPath}`);
+    }
     return;
   }
 
@@ -292,6 +316,21 @@ async function extractZip(zipPath, extractDir) {
     // Fallback to Python zipfile if unzip binary is unavailable on minimal Linux hosts
     await execFileAsync('python3', ['-m', 'zipfile', '-e', zipPath, extractDir]);
   }
+}
+
+async function listFilesRecursive(dir, rootDir = dir, out = [], limit = 30) {
+  if (out.length >= limit) return out;
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (out.length >= limit) break;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await listFilesRecursive(full, rootDir, out, limit);
+    } else if (entry.isFile()) {
+      out.push(relative(rootDir, full).replace(/\\/g, '/'));
+    }
+  }
+  return out;
 }
 
 async function findFileRecursive(dir, predicate) {
@@ -345,7 +384,7 @@ async function verifyStaticMacOsBinary(filePath) {
 
 async function verifyExecutableRun(filePath, kind) {
   const { stdout, stderr } = await execFileAsync(filePath, ['-version'], {
-    timeout: 5000,
+    timeout: 30000,
     windowsHide: true
   });
   const combined = `${stdout ?? ''}\n${stderr ?? ''}`.trim();
@@ -607,16 +646,23 @@ async function stageFromRemote(spec, mirrorBase, stagingDir) {
 
   const extDir = join(stagingDir, 'ext-bundle');
   await extractZip(bundleZip, extDir);
-  const foundF = await findFileRecursive(
-    extDir,
-    (full, name) => name === ffmpegName && full.replace(/\\/g, '/').endsWith('/bin/ffmpeg.exe')
-  );
-  const foundP = await findFileRecursive(
-    extDir,
-    (full, name) => name === ffprobeName && full.replace(/\\/g, '/').endsWith('/bin/ffprobe.exe')
-  );
+  const ffmpegLower = ffmpegName.toLowerCase();
+  const ffprobeLower = ffprobeName.toLowerCase();
+  const foundF =
+    (await findFileRecursive(
+      extDir,
+      (full, name) => name.toLowerCase() === ffmpegLower && full.replace(/\\/g, '/').toLowerCase().endsWith('/bin/ffmpeg.exe')
+    )) ?? (await findFileRecursive(extDir, (_full, name) => name.toLowerCase() === ffmpegLower));
+  const foundP =
+    (await findFileRecursive(
+      extDir,
+      (full, name) => name.toLowerCase() === ffprobeLower && full.replace(/\\/g, '/').toLowerCase().endsWith('/bin/ffprobe.exe')
+    )) ?? (await findFileRecursive(extDir, (_full, name) => name.toLowerCase() === ffprobeLower));
   if (!foundF || !foundP) {
-    throw new Error(`Extracted ${spec.archiveFileName} did not contain bin/${ffmpegName} and bin/${ffprobeName}`);
+    const sampleFiles = await listFilesRecursive(extDir, extDir, [], 30).catch(() => []);
+    throw new Error(
+      `Extracted ${spec.archiveFileName} did not contain bin/${ffmpegName} and bin/${ffprobeName} (sample files: ${sampleFiles.join(', ') || 'none'})`
+    );
   }
   await copyFile(foundF, stagedFfmpeg);
   await copyFile(foundP, stagedFfprobe);

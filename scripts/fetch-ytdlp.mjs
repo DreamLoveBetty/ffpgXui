@@ -397,16 +397,40 @@ async function downloadText(url, proxyUrl = null) {
 async function extractZip(zipPath, extractDir) {
   await mkdir(extractDir, { recursive: true });
   if (process.platform === 'win32') {
-    await execFileAsync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`
-      ],
-      { windowsHide: true }
-    );
+    const escapedZip = zipPath.replace(/'/g, "''");
+    const escapedDir = extractDir.replace(/'/g, "''");
+    let tarErr = null;
+    try {
+      await execFileAsync('tar.exe', ['-xf', zipPath, '-C', extractDir], {
+        timeout: 180000,
+        windowsHide: true
+      });
+    } catch (err) {
+      tarErr = err;
+    }
+
+    const tarEntries = await readdir(extractDir).catch(() => []);
+    if (tarErr || tarEntries.length === 0) {
+      await rm(extractDir, { recursive: true, force: true }).catch(() => {});
+      await mkdir(extractDir, { recursive: true });
+      await execFileAsync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-Command',
+          `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${escapedZip}', '${escapedDir}')`
+        ],
+        { timeout: 180000, windowsHide: true }
+      );
+    }
+
+    const finalEntries = await readdir(extractDir);
+    if (finalEntries.length === 0) {
+      throw new Error(`Windows archive extraction produced an empty directory for ${zipPath}`);
+    }
     return;
   }
 
@@ -468,7 +492,7 @@ async function verifyStaticMacOsBinary(filePath) {
 
 async function verifyYtDlpRun(filePath) {
   const { stdout, stderr } = await execFileAsync(filePath, ['--version'], {
-    timeout: 15000,
+    timeout: 30000,
     windowsHide: true
   });
   const combined = `${stdout ?? ''}\n${stderr ?? ''}`.trim();
@@ -483,7 +507,7 @@ async function verifyYtDlpRun(filePath) {
 
 async function verifyDenoRun(filePath) {
   const { stdout, stderr } = await execFileAsync(filePath, ['--version'], {
-    timeout: 10000,
+    timeout: 30000,
     windowsHide: true
   });
   const combined = `${stdout ?? ''}\n${stderr ?? ''}`.trim();
