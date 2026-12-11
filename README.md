@@ -1,23 +1,61 @@
 # ffpgXui
 
-面向大众与剪辑新手的跨平台（macOS / Windows）桌面视频后期处理工作台。基于 **Electron + React + TypeScript** 与内嵌全功能静态 **GPLv3 FFmpeg / ffprobe** 构建，离线开箱即用、零命令行门槛。
+面向大众与剪辑新手的跨平台（macOS / Windows）桌面视频后期处理工作台。基于 **Electron + React + TypeScript** 与内嵌全功能静态 **GPLv3 FFmpeg / ffprobe** 及 **yt-dlp + Deno** 构建，离线开箱即用、零命令行门槛。
+
+[![Release](https://img.shields.io/badge/Release-v0.1.0-EA580C?style=flat-square)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20(arm64%20%7C%20x64)%20%7C%20Windows%20(x64)-111827?style=flat-square)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest)
+[![License](https://img.shields.io/badge/License-GPL--3.0--only-2563EB?style=flat-square)](LICENSE)
+
+> 安装包直达下载：[GitHub Releases (`v0.1.0`)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/video-edit-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/video-edit-light.png">
+    <img alt="ffpgXui 桌面视频后期处理工作台主界面" src="docs/screenshots/video-edit-light.png" width="100%">
+  </picture>
+</p>
+
+---
+
+## 界面预览
+
+| 视频编辑工作台（日间浅色液态玻璃） | 视频编辑工作台（夜间深色液态玻璃） |
+| :---: | :---: |
+| ![视频编辑工作台浅色模式](docs/screenshots/video-edit-light.png) | ![视频编辑工作台深色模式](docs/screenshots/video-edit-dark.png) |
+
+| 格式转换与一键场景预设 | 高级功能（字幕 / 目标体积压缩 / 截帧 / GIF） |
+| :---: | :---: |
+| ![格式转换面板](docs/screenshots/format-convert-light.png) | ![高级功能面板](docs/screenshots/advanced-dark.png) |
+
+| 批量处理并发队列 | 在线视频下载（yt-dlp + Deno） |
+| :---: | :---: |
+| ![批量处理工作区](docs/screenshots/batch-light.png) | ![在线视频下载工作区](docs/screenshots/online-download-dark.png) |
 
 ---
 
 ## 核心功能模块
 
 1. **视频信息**：`ffprobe` 全量封装与音视频/字幕流树形解析、核心参数摘要徽章与一键导出 JSON 报告。
-2. **视频编辑**：单视频轨 + 多音轨（V1 胶片缩略图轨 + A1/A2 彩色音频波形轨）轻量时间轴；支持剪刀分割、入出点裁切、片段排序合并、等比/独立缩放、裁切、旋转翻转、0.25x–8x 变速、亮度/对比度/饱和度调色、文字/图片水印与 A2 BGM 混音。
+2. **视频编辑**：单视频轨 + 多音轨（V1 胶片缩略图轨 + A1/A2 彩色音频波形轨）轻量时间轴，配备 0.5 秒 `MM:SS:CS` 精度标尺与起止时间输入裁切栏；支持剪刀分割、入出点裁切、片段排序合并、等比/独立缩放、裁切、旋转翻转、0.25x–8x 变速、亮度/对比度/饱和度调色、文字/图片水印、A2 BGM 混音，以及日/夜间液态玻璃水波纹主题无缝切换。
 3. **格式转换**：支持 MP4 / MOV / MKV / WebM / GIF 封装与 H.264 / H.265 / VP9 / AV1 / 复制流，内置抖音/快手竖屏、B 站高画质、微信/小红书小体积压缩等一键场景预设；支持硬件加速自动探测（macOS VideoToolbox / Windows NVENC·QSV·AMF）与硬编失败静默回落软编。
 4. **音频处理**：提取音频（MP3 / AAC / WAV / FLAC）、视频静音、替换原声、混入 BGM、音量增益与 EBU R128 响度归一化（`loudnorm`）、音频淡入/淡出。
 5. **高级功能**：SRT/ASS 字幕硬烧录与软封装、按目标体积（MB）两遍智能压缩、单帧/间隔/关键帧序列截帧、高质量调色板 GIF 制作，以及默认折叠在「专业模式」内的实时 FFmpeg 命令预览与安全自定义参数。
 6. **批量处理**：支持「批量格式转换」与「批量视频编辑」并发队列（1–4 路可调），单点失败中文隔离不中断其余任务，支持随时取消并零残留清理临时文件与重试失败项；支持 `.ffpgx` 轻量工程保存/重开与缺失素材一键重定位。
+7. **在线下载**：内嵌 `yt-dlp` 与 `Deno` JS 运行时，支持 YouTube / X / B 站 / 小红书等平台多链接解析、画质与封装格式选择、系统/自定义代理切换及按需隔离登录窗，下载后可一键导入工作台继续剪辑或批量转码。
 
 ---
 
 ## 离线安装与系统安全提示
 
-`ffpgXui` 安装包已内嵌对应架构的静态 **FFmpeg / ffprobe**（`resources/bin/<platform>-<arch>/`），安装后无需单独配置系统环境变量即可离线使用。
+`ffpgXui` 安装包已内嵌对应架构的静态 **FFmpeg / ffprobe** 与 **yt-dlp / Deno**（`resources/bin/<platform>-<arch>/`），安装后无需单独配置系统环境变量即可离线使用。
+
+可前往 [GitHub Releases (`v0.1.0`)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest) 直接下载对应平台安装包：
+
+- **macOS Apple Silicon (M 系列)**：`ffpgXui-0.1.0-mac-arm64.dmg`
+- **macOS Intel (x64)**：`ffpgXui-0.1.0-mac-x64.dmg`
+- **Windows (64 位)**：`ffpgXui-0.1.0-win-x64-setup.exe`
+- **校验清单**：`SHA256SUMS.txt`
 
 ### macOS（`.dmg` 安装包）
 
