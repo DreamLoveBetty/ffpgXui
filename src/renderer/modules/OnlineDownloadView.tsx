@@ -112,7 +112,10 @@ export function OnlineDownloadView() {
       youtube: 0,
       x: 0,
       bilibili: 0,
-      xiaohongshu: 0
+      xiaohongshu: 0,
+      douyin: 0,
+      tiktok: 0,
+      other: 0
     };
     for (const task of tasks) {
       counts[task.platform] = (counts[task.platform] ?? 0) + 1;
@@ -146,7 +149,7 @@ export function OnlineDownloadView() {
         if (task.status !== 'auth_required' && task.status !== 'failed') return false;
       }
       if (q) {
-        const hay = `${task.title} ${task.author ?? ''} ${task.sourceUrl} ${task.outputPath ?? ''}`.toLowerCase();
+        const hay = `${task.title} ${task.author ?? ''} ${task.siteName ?? ''} ${task.sourceUrl} ${task.outputPath ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -214,11 +217,11 @@ export function OnlineDownloadView() {
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-[15px] font-bold text-ink">在线视频下载</h1>
               <span className="glass-chip px-2 py-0.5 text-[10px] font-medium text-ink-3">
-                YouTube · X · B站 · 小红书
+                YouTube · X · B站 · 小红书 · 抖音 · TikTok · 通用站点
               </span>
             </div>
             <p className="text-[11px] text-ink-muted">
-              按平台自动分类归档，公开视频默认免登直下，遇到私密/风控或高清限制时按需打开隔离登录窗
+              支持 6 大核心平台及 PornHub / XVideos / XHamster 等 1,700+ 站点，按平台/站点名自动建子目录归档
             </p>
           </div>
         </div>
@@ -264,7 +267,7 @@ export function OnlineDownloadView() {
           >
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
             <span>
-              平台账号{loggedInCount > 0 ? ` (${loggedInCount}/4)` : '（免登模式）'}
+              平台账号{loggedInCount > 0 ? ` (${loggedInCount} 已登录)` : '（免登模式）'}
             </span>
           </button>
         </div>
@@ -278,7 +281,7 @@ export function OnlineDownloadView() {
             rows={2}
             value={rawUrlInput}
             onChange={(e) => setRawUrlInput(e.target.value)}
-            placeholder="粘贴视频链接或 App 分享文案（支持多行批量粘贴，自动识别 YouTube / X / B站 / 小红书）..."
+            placeholder="粘贴视频链接或 App 分享文案（支持多行批量粘贴，自动识别 YouTube / X / B站 / 小红书 / 抖音 / TikTok 及通用站点）..."
             className="min-w-0 flex-1 resize-none border-0 bg-transparent text-[12px] leading-relaxed text-ink placeholder:text-ink-subtle shadow-none focus:outline-none focus:ring-0"
           />
           <div className="flex shrink-0 items-center gap-2">
@@ -310,6 +313,8 @@ export function OnlineDownloadView() {
             <span className="text-ink-muted">已识别：</span>
             {supportedDetected.slice(0, 6).map((item) => {
               const pInfo = PLATFORM_UI_MAP[item.platform!];
+              const chipLabel =
+                item.platform === 'other' && item.siteName ? item.siteName : pInfo.shortLabel;
               return (
                 <span
                   key={item.url}
@@ -319,7 +324,7 @@ export function OnlineDownloadView() {
                     className="h-1.5 w-1.5 rounded-full"
                     style={{ backgroundColor: pInfo.dotColor }}
                   />
-                  <span>{pInfo.shortLabel}</span>
+                  <span>{chipLabel}</span>
                 </span>
               );
             })}
@@ -458,7 +463,9 @@ export function OnlineDownloadView() {
                       style={{ color: PLATFORM_UI_MAP[probeResult.platform].dotColor }}
                     />
                     <span className="text-[9px] font-semibold leading-none">
-                      {PLATFORM_UI_MAP[probeResult.platform].shortLabel}
+                      {probeResult.platform === 'other' && probeResult.siteName
+                        ? probeResult.siteName
+                        : PLATFORM_UI_MAP[probeResult.platform].shortLabel}
                     </span>
                   </div>
                 )}
@@ -469,7 +476,9 @@ export function OnlineDownloadView() {
                         PLATFORM_UI_MAP[probeResult.platform].badgeClass
                       }`}
                     >
-                      {PLATFORM_UI_MAP[probeResult.platform].shortLabel}
+                      {probeResult.platform === 'other' && probeResult.siteName
+                        ? probeResult.siteName
+                        : PLATFORM_UI_MAP[probeResult.platform].shortLabel}
                     </span>
                     <span className="truncate text-[12px] font-bold text-ink">
                       {probeResult.title}
@@ -505,7 +514,13 @@ export function OnlineDownloadView() {
                 )}
                 <button
                   type="button"
-                  onClick={() => void startDownload({ rawInput: probeResult.normalizedUrl })}
+                  onClick={() =>
+                    void startDownload({
+                      rawInput: probeResult.normalizedUrl,
+                      platformHint: probeResult.platform,
+                      siteNameHint: probeResult.siteName
+                    })
+                  }
                   className="pressable rounded-full bg-primary px-3 py-1 text-[11px] font-semibold text-on-primary hover:bg-primary-hover"
                 >
                   立即下载
@@ -569,18 +584,20 @@ export function OnlineDownloadView() {
             <div className="flex shrink-0 items-center gap-1.5">
               {probeError.code === 'DOWNLOAD_AUTH_REQUIRED' && probeErrorPlatform && (
                 <>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void openLoginWindow(probeErrorPlatform, { reprobeUrl: rawUrlInput })
-                    }
-                    className="pressable flex items-center gap-1 rounded-full bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
-                  >
-                    <KeyRound className="h-3 w-3" />
-                    <span>
-                      登录 {PLATFORM_UI_MAP[probeErrorPlatform].shortLabel} 并重新解析
-                    </span>
-                  </button>
+                  {PLATFORM_UI_MAP[probeErrorPlatform].supportsLoginWindow && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void openLoginWindow(probeErrorPlatform, { reprobeUrl: rawUrlInput })
+                      }
+                      className="pressable flex items-center gap-1 rounded-full bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+                    >
+                      <KeyRound className="h-3 w-3" />
+                      <span>
+                        登录 {PLATFORM_UI_MAP[probeErrorPlatform].shortLabel} 并重新解析
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() =>
@@ -705,7 +722,7 @@ export function OnlineDownloadView() {
               </div>
               <div className="mt-1 max-w-md text-[11px] leading-relaxed text-ink-muted">
                 {activePlatformTab === 'all'
-                  ? '在上方粘贴 YouTube、X、B 站或小红书视频链接即可开始下载；下载完成后可按平台目录归档，并一键导入素材库继续剪辑或格式转换。'
+                  ? '在上方粘贴 YouTube、X、B 站、小红书、抖音、TikTok 或 PornHub / XVideos / XHamster 等站点链接即可开始下载；完成后可按平台/站点目录自动归档，并一键导入素材库。'
                   : `支持 ${PLATFORM_UI_MAP[activePlatformTab].sampleHint}。${PLATFORM_UI_MAP[activePlatformTab].loginHint}`}
               </div>
               {!engineStatus?.resolved && (
@@ -817,19 +834,21 @@ export function OnlineDownloadView() {
                       </div>
 
                       <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void openLoginWindow(pid)}
-                          className="pressable flex items-center gap-1 rounded-full bg-primary px-3 py-1 text-[11px] font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-50"
-                        >
-                          {isBusy ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <KeyRound className="h-3 w-3" />
-                          )}
-                          <span>{isBusy ? '等待登录...' : loggedIn ? '重新登录' : '隔离窗口登录'}</span>
-                        </button>
+                        {pInfo.supportsLoginWindow && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void openLoginWindow(pid)}
+                            className="pressable flex items-center gap-1 rounded-full bg-primary px-3 py-1 text-[11px] font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-50"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <KeyRound className="h-3 w-3" />
+                            )}
+                            <span>{isBusy ? '等待登录...' : loggedIn ? '重新登录' : '隔离窗口登录'}</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void importCookiesFile(pid)}

@@ -32,7 +32,7 @@ function parsePlatformOrThrow(value: unknown): DownloadPlatform {
     throw createErrorInfo(
       'INVALID_DOWNLOAD_PLATFORM',
       '不支持的视频平台类型',
-      '请选择 YouTube、X、B 站或小红书。'
+      '请选择 YouTube、X、B 站、小红书、抖音、TikTok 或通用站点。'
     );
   }
   return parsed.data;

@@ -72,6 +72,19 @@ jobs:
       - name: Build Electron bundles
         run: pnpm build
 
+      - name: Package hot-update bundle & manifest
+        env:
+          FFPGX_HOTUPDATE_NOTES: ${{ github.event.head_commit.message || '' }}
+        run: node scripts/build-hotupdate.mjs
+
+      - name: Upload hot-update artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffpgXui-hotupdate-bundle
+          path: |
+            release/ffpgXui-*-hotupdate.tar.gz
+            release/hotupdate-manifest.json
+
   package-macos:
     name: Package macOS DMG (${{ matrix.arch }})
     needs: test
@@ -182,7 +195,7 @@ jobs:
 
   release:
     name: Publish GitHub Release Assets
-    needs: [package-macos, package-windows]
+    needs: [test, package-macos, package-windows]
     if: always() && startsWith(github.ref, 'refs/tags/v') && (needs.package-macos.result == 'success' || needs.package-windows.result == 'success')
     runs-on: ubuntu-latest
     permissions:
@@ -198,7 +211,7 @@ jobs:
         working-directory: release-artifacts
         run: |
           shopt -s nullglob
-          files=(*.dmg *.exe)
+          files=(*.dmg *.exe *.tar.gz)
           if [ ${#files[@]} -eq 0 ]; then
             echo "No release installers found" >&2
             exit 1
@@ -213,7 +226,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           shopt -s nullglob
-          assets=(*.dmg *.exe SHA256SUMS.txt)
+          assets=(*.dmg *.exe *.tar.gz hotupdate-manifest.json SHA256SUMS.txt)
           if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${GITHUB_REF_NAME}" "${assets[@]}" --repo "${GITHUB_REPOSITORY}" --clobber
           else

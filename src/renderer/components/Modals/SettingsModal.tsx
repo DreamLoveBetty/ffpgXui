@@ -46,11 +46,16 @@ export function SettingsModal() {
   const cacheStats = useWorkspaceStore((s) => s.cacheStats);
   const platformInfo = useWorkspaceStore((s) => s.platformInfo);
   const appVersion = useWorkspaceStore((s) => s.appVersion);
+  const updateStatus = useWorkspaceStore((s) => s.updateStatus);
 
   const updateSettings = useWorkspaceStore((s) => s.updateSettings);
   const validateFfmpegPaths = useWorkspaceStore((s) => s.validateFfmpegPaths);
   const refreshHwAccel = useWorkspaceStore((s) => s.refreshHwAccel);
   const clearCache = useWorkspaceStore((s) => s.clearCache);
+  const checkAppUpdate = useWorkspaceStore((s) => s.checkAppUpdate);
+  const downloadAppUpdate = useWorkspaceStore((s) => s.downloadAppUpdate);
+  const restartAppToApplyUpdate = useWorkspaceStore((s) => s.restartAppToApplyUpdate);
+  const openUpdateReleasePage = useWorkspaceStore((s) => s.openUpdateReleasePage);
 
   const downloadEngineStatus = useDownloadStore((s) => s.engineStatus);
   const isUpdatingYtDlp = useDownloadStore((s) => s.isUpdatingYtDlp);
@@ -670,8 +675,12 @@ export function SettingsModal() {
                     <span>关于与开源许可</span>
                   </div>
                   <div>
-                    ffpgXui v{appVersion} ·{' '}
-                    {platformInfo ? `${platformInfo.platform} (${platformInfo.arch})` : '桌面环境'} ·
+                    ffpgXui v{appVersion}
+                    {updateStatus?.isHotLoaded ? ' · 热更新运行中' : ' · 内置版本'}
+                    {updateStatus && updateStatus.shellVersion !== appVersion
+                      ? ` (基础壳 v${updateStatus.shellVersion})`
+                      : ''}{' '}
+                    · {platformInfo ? `${platformInfo.platform} (${platformInfo.arch})` : '桌面环境'} ·
                     内核来源：{binaryStatus ? SOURCE_LABELS[binaryStatus.ffmpegSource] : '未检测'}
                     {binaryStatus?.ffmpegVersion ? ` (${binaryStatus.ffmpegVersion})` : ''}
                   </div>
@@ -681,20 +690,141 @@ export function SettingsModal() {
                 </div>
               </div>
 
-              <button
-                type="button"
-                aria-expanded={showLegalViewer}
-                onClick={() => void handleToggleLegalViewer()}
-                className="glass-chip pressable flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium text-ink hover:bg-surface/90"
-              >
-                <span>查看 GPLv3 协议与第三方声明</span>
-                {showLegalViewer ? (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5" />
-                )}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={
+                    updateStatus?.phase === 'checking' || updateStatus?.phase === 'downloading'
+                  }
+                  onClick={() => void checkAppUpdate()}
+                  className="glass-chip pressable flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium text-ink hover:bg-surface/90 disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${updateStatus?.phase === 'checking' ? 'animate-spin' : ''}`}
+                  />
+                  <span>{updateStatus?.phase === 'checking' ? '检查中...' : '检查更新'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  aria-expanded={showLegalViewer}
+                  onClick={() => void handleToggleLegalViewer()}
+                  className="glass-chip pressable flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium text-ink hover:bg-surface/90"
+                >
+                  <span>查看 GPLv3 协议与第三方声明</span>
+                  {showLegalViewer ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
             </div>
+
+            {/* Incremental Hot-Update Status Row */}
+            {updateStatus &&
+              (updateStatus.phase !== 'idle' || Boolean(updateStatus.lastRollbackNotice)) && (
+                <div className="rounded-xl border border-line/[0.08] bg-surface/75 px-3 py-2.5 text-[11px]">
+                  {updateStatus.lastRollbackNotice && updateStatus.phase !== 'available' && (
+                    <div className="mb-1.5 flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      <span>{updateStatus.lastRollbackNotice}</span>
+                    </div>
+                  )}
+
+                  {updateStatus.phase === 'available' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="font-semibold text-ink">
+                          发现增量热更新 v{updateStatus.availableVersion}
+                          {updateStatus.bundleSizeBytes
+                            ? ` · 仅 ${formatBytes(updateStatus.bundleSizeBytes)}`
+                            : ''}
+                        </div>
+                        {updateStatus.releaseNotes && (
+                          <div className="truncate text-ink-muted" title={updateStatus.releaseNotes}>
+                            {updateStatus.releaseNotes}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void downloadAppUpdate()}
+                        className="pressable rounded-full bg-primary px-3 py-1 text-[11px] font-semibold text-on-primary hover:bg-primary-hover"
+                      >
+                        立即热更新
+                      </button>
+                    </div>
+                  )}
+
+                  {updateStatus.phase === 'downloading' && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-ink-3">
+                        <span>正在下载并校验热更新包 v{updateStatus.availableVersion}...</span>
+                        <span className="tabular-nums font-semibold text-ink">
+                          {updateStatus.downloadProgress ?? 0}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-line/10">
+                        <div
+                          className="h-full rounded-full bg-primary transition-all duration-150"
+                          style={{ width: `${Math.max(4, updateStatus.downloadProgress ?? 0)}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {updateStatus.phase === 'ready-to-restart' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          热更新包 v{updateStatus.availableVersion} 已校验就绪，重启后立即生效
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void restartAppToApplyUpdate()}
+                        className="pressable rounded-full bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                      >
+                        立即重启生效
+                      </button>
+                    </div>
+                  )}
+
+                  {updateStatus.phase === 'shell-upgrade-required' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-amber-700 dark:text-amber-300">
+                        v{updateStatus.availableVersion} 需要基础壳 ≥ v{updateStatus.minShellVersion}
+                        ，请下载最新完整安装包。
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void openUpdateReleasePage(updateStatus.releaseUrl)}
+                        className="glass-chip pressable rounded-full px-3 py-1 text-[11px] font-semibold text-ink hover:bg-surface/90"
+                      >
+                        前往下载页
+                      </button>
+                    </div>
+                  )}
+
+                  {updateStatus.phase === 'up-to-date' && (
+                    <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>当前已是最新版本（v{updateStatus.currentVersion}）</span>
+                    </div>
+                  )}
+
+                  {updateStatus.phase === 'error' && updateStatus.error && (
+                    <div className="space-y-0.5 text-rose-700 dark:text-rose-300">
+                      <div className="font-semibold">{updateStatus.error.message}</div>
+                      {updateStatus.error.suggestion && (
+                        <div className="text-[10px] opacity-85">{updateStatus.error.suggestion}</div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
             {showLegalViewer && (
               <div className="space-y-2.5 border-t border-line/[0.07] pt-3">

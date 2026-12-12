@@ -1,9 +1,9 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type {
   AppSettings,
@@ -27,7 +27,11 @@ import {
   detectPlatformFromUrl,
   extractUrlsFromText,
   getPlatformFolderName,
-  getPlatformLabel
+  getPlatformLabel,
+  normalizePlatformUrl,
+  resolveSiteNameFromExtractor,
+  resolveSiteNameFromUrl,
+  sanitizeSiteFolderName
 } from './platformDetector';
 
 const execFileAsync = promisify(execFile);
@@ -294,13 +298,20 @@ export class DownloadManager {
   async resolvePlatformDir(
     platform: DownloadPlatform,
     overrideRootDir?: string | null,
-    overrideSubfolder?: boolean
+    overrideSubfolder?: boolean,
+    siteName?: string
   ): Promise<string> {
     const settings = await this.deps.getSettings();
     const rootDir = overrideRootDir?.trim() || (await this.getDefaultDownloadRoot());
     const useSubfolder =
       overrideSubfolder !== undefined ? overrideSubfolder : settings.downloadSubfolderByPlatform;
-    return useSubfolder ? join(rootDir, getPlatformFolderName(platform)) : rootDir;
+    if (!useSubfolder) {
+      return rootDir;
+    }
+    if (platform === 'other') {
+      return siteName ? join(rootDir, sanitizeSiteFolderName(siteName)) : rootDir;
+    }
+    return join(rootDir, getPlatformFolderName(platform));
   }
 
   async listTasks(): Promise<{ tasks: DownloadTaskRecord[]; defaultDownloadDir: string }> {
@@ -335,19 +346,23 @@ export class DownloadManager {
       throw createErrorInfo(
         'DOWNLOAD_INVALID_URL',
         '未识别到有效的视频链接',
-        '请粘贴来自 YouTube、X (Twitter)、B 站或小红书的完整链接（支持直接粘贴分享文案）。'
+        '请粘贴来自 YouTube、X、B 站、小红书、抖音、TikTok 或其他视频站点的完整链接（支持直接粘贴分享文案）。'
       );
     }
 
-    const url = urls[0];
-    const detectedPlatform = detectPlatformFromUrl(url);
+    const rawUrl = urls[0];
+    const detectedPlatform = detectPlatformFromUrl(rawUrl);
     if (!detectedPlatform) {
       throw createErrorInfo(
         'DOWNLOAD_UNSUPPORTED_PLATFORM',
-        '当前仅支持 YouTube、X (Twitter)、B 站和小红书链接',
-        '请检查链接域名是否正确（支持 youtube.com / youtu.be / x.com / twitter.com / bilibili.com / b23.tv / xiaohongshu.com / xhslink.com）。'
+        '暂不支持解析该链接地址',
+        '请检查链接是否为有效的 http/https 公网视频链接。'
       );
     }
+
+    const url = normalizePlatformUrl(rawUrl, detectedPlatform);
+    const initialSiteName =
+      detectedPlatform === 'other' ? resolveSiteNameFromUrl(url) : undefined;
 
     const [engine, settings] = await Promise.all([
       this.getEngineStatus(),
@@ -388,6 +403,10 @@ export class DownloadManager {
       const info = parseJsonFromStdout(stdout);
       const extractorKey = String(info.extractor_key ?? info.extractor ?? detectedPlatform);
       const finalPlatform = detectPlatformFromExtractor(extractorKey) ?? detectedPlatform;
+      const finalSiteName =
+        finalPlatform === 'other'
+          ? (resolveSiteNameFromExtractor(extractorKey) ?? initialSiteName)
+          : undefined;
       const rawFormats = Array.isArray(info.formats)
         ? (info.formats as Array<Record<string, unknown>>)
         : [];
@@ -418,7 +437,8 @@ export class DownloadManager {
           platform: finalPlatform,
           proxyMode: settings.downloadProxyMode,
           proxyUrl: settings.downloadProxyUrl,
-          timeoutMs: 5000
+          timeoutMs: 5000,
+          refererUrl: url
         });
         if (cached && existsSync(cached)) {
           try {
@@ -433,6 +453,7 @@ export class DownloadManager {
         inputUrl: rawInput.trim(),
         normalizedUrl: url,
         platform: finalPlatform,
+        ...(finalSiteName ? { siteName: finalSiteName } : {}),
         extractorKey,
         title: String(info.title || info.fulltitle || url),
         author: stringOrUndefined(info.uploader ?? info.channel ?? info.creator),
@@ -455,7 +476,12 @@ export class DownloadManager {
     } catch (err) {
       const execErr = err as { stderr?: string; message?: string };
       const rawStderr = `${execErr.stderr ?? ''}\n${execErr.message ?? ''}`.trim();
-      const translated = translateDownloadError(rawStderr, detectedPlatform, usedAuth);
+      const translated = translateDownloadError(
+        rawStderr,
+        detectedPlatform,
+        usedAuth,
+        initialSiteName
+      );
       throw translated.error;
     }
   }
@@ -472,7 +498,7 @@ export class DownloadManager {
       throw createErrorInfo(
         'DOWNLOAD_INVALID_URL',
         '未在输入内容中找到有效的视频链接',
-        '请粘贴一个或多个来自 YouTube、X、B 站或小红书的视频链接（每行一条或直接粘贴分享文本）。'
+        '请粘贴一个或多个来自 YouTube、X、B 站、小红书、抖音、TikTok 或其他支持站点的视频链接（每行一条或直接粘贴分享文本）。'
       );
     }
 
@@ -498,10 +524,16 @@ export class DownloadManager {
         continue;
       }
 
+      const normalizedUrl = normalizePlatformUrl(url, platform);
+      const siteName =
+        platform === 'other'
+          ? sanitizeSiteFolderName(request.siteNameHint || resolveSiteNameFromUrl(normalizedUrl))
+          : undefined;
       const outputDir = await this.resolvePlatformDir(
         platform,
         request.outputRootDir,
-        request.subfolderByPlatform
+        request.subfolderByPlatform,
+        siteName
       );
       const now = new Date().toISOString();
       const audioOnly =
@@ -510,9 +542,10 @@ export class DownloadManager {
       const task: DownloadTaskRecord = {
         id: `dl_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`,
         platform,
+        ...(siteName ? { siteName } : {}),
         sourceUrl: url,
-        normalizedUrl: url,
-        title: `${getPlatformLabel(platform)} 视频解析中...`,
+        normalizedUrl,
+        title: `${siteName ?? getPlatformLabel(platform)} 视频解析中...`,
         qualityPreset: request.qualityPreset,
         ...(request.formatId && request.formatId !== '__login_hd__'
           ? { formatId: request.formatId }
@@ -532,8 +565,8 @@ export class DownloadManager {
     if (createdTasks.length === 0) {
       throw createErrorInfo(
         'DOWNLOAD_UNSUPPORTED_PLATFORM',
-        `暂不支持所粘贴链接对应的平台（${unsupportedUrls[0] ?? '未知链接'}）`,
-        '当前支持 YouTube、X (Twitter)、B 站和小红书在线视频。'
+        `暂不支持所粘贴链接对应的地址（${unsupportedUrls[0] ?? '未知链接'}）`,
+        '请检查链接是否为有效的 http/https 公网视频链接。'
       );
     }
 
@@ -720,6 +753,7 @@ export class DownloadManager {
 
       let detectedHeight = 0;
       let finalFilePath: string | null = null;
+      let extractorSiteName: string | null = null;
       const stderrChunks: string[] = [];
       let lastEmitMs = 0;
       let lastRawPct = -1;
@@ -734,6 +768,14 @@ export class DownloadManager {
           const calibrated = detectPlatformFromExtractor(extKey);
           if (calibrated) {
             task.platform = calibrated;
+            task.siteName = undefined;
+            extractorSiteName = null;
+          } else if (task.platform === 'other') {
+            const siteFromExtractor = resolveSiteNameFromExtractor(extKey);
+            if (siteFromExtractor) {
+              extractorSiteName = siteFromExtractor;
+              task.siteName = siteFromExtractor;
+            }
           }
           return;
         }
@@ -951,7 +993,12 @@ export class DownloadManager {
 
       if (exitCode !== 0) {
         const stderr = stderrChunks.join('').trim();
-        const translated = translateDownloadError(stderr, task.platform, task.usedAuth);
+        const translated = translateDownloadError(
+          stderr,
+          task.platform,
+          task.usedAuth,
+          task.siteName
+        );
         task.status = translated.requiresAuth ? 'auth_required' : 'failed';
         task.error = translated.error;
         task.speedText = undefined;
@@ -964,6 +1011,35 @@ export class DownloadManager {
       }
 
       if (finalFilePath && existsSync(finalFilePath)) {
+        if (settings.downloadSubfolderByPlatform) {
+          const targetFolderName =
+            task.platform === 'other'
+              ? extractorSiteName
+              : getPlatformFolderName(task.platform);
+          const rootDir = resolve(await this.getDefaultDownloadRoot());
+          const parentOfTaskDir = resolve(dirname(task.outputDir));
+          const currentFolderName = basename(task.outputDir);
+          if (
+            targetFolderName &&
+            parentOfTaskDir === rootDir &&
+            currentFolderName.toLowerCase() !== targetFolderName.toLowerCase()
+          ) {
+            const targetDir = join(parentOfTaskDir, targetFolderName);
+            const targetFilePath = join(targetDir, basename(finalFilePath));
+            if (!existsSync(targetFilePath)) {
+              try {
+                await mkdir(targetDir, { recursive: true });
+                await moveFileSafe(finalFilePath, targetFilePath);
+                const oldDir = task.outputDir;
+                finalFilePath = targetFilePath;
+                task.outputDir = targetDir;
+                await rmdir(oldDir).catch(() => undefined);
+              } catch {
+                // Keep original path if rename fails
+              }
+            }
+          }
+        }
         task.outputPath = finalFilePath;
         const st = await stat(finalFilePath).catch(() => null);
         if (st?.isFile()) {
@@ -1039,7 +1115,8 @@ export class DownloadManager {
         platform: task.platform,
         proxyMode: settings.downloadProxyMode,
         proxyUrl: settings.downloadProxyUrl,
-        timeoutMs
+        timeoutMs,
+        refererUrl: task.sourceUrl
       });
 
       if (!cachedPath || !existsSync(cachedPath)) {
@@ -1145,6 +1222,19 @@ export class DownloadManager {
       tasks: this.tasks.map((t) => this.toPublicTask(t)),
       ...(updatedTask ? { updatedTask: this.toPublicTask(updatedTask) } : {})
     });
+  }
+}
+
+async function moveFileSafe(srcPath: string, destPath: string): Promise<void> {
+  try {
+    await rename(srcPath, destPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'EXDEV') {
+      await copyFile(srcPath, destPath);
+      await rm(srcPath, { force: true });
+      return;
+    }
+    throw err;
   }
 }
 

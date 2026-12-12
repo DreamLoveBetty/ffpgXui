@@ -6,6 +6,7 @@ import {
   type BinaryStatus,
   type CacheStats,
   type ColorAdjustmentSettings,
+  type HotUpdateStatus,
   type HwAccelCapabilities,
   type JobProgressEvent,
   type JobSpec,
@@ -277,6 +278,7 @@ let proxyUnsubscribe: (() => void) | null = null;
 let jobProgressUnsubscribe: (() => void) | null = null;
 let batchProgressUnsubscribe: (() => void) | null = null;
 let openSettingsUnsubscribe: (() => void) | null = null;
+let updaterStatusUnsubscribe: (() => void) | null = null;
 let toastSeq = 0;
 let subtitlePreviewRequestSeq = 0;
 
@@ -304,6 +306,7 @@ export interface WorkspaceStoreState {
   cacheStats: CacheStats | null;
   platformInfo: { platform: string; arch: string } | null;
   appVersion: string;
+  updateStatus: HotUpdateStatus | null;
   presets: Preset[];
   activeJob: JobProgressEvent | null;
   isSubmittingJob: boolean;
@@ -406,6 +409,11 @@ export interface WorkspaceStoreState {
   refreshHwAccel: () => Promise<void>;
   clearCache: (scope?: 'all' | 'proxy' | 'thumbnails') => Promise<void>;
 
+  checkAppUpdate: () => Promise<void>;
+  downloadAppUpdate: () => Promise<void>;
+  restartAppToApplyUpdate: () => Promise<void>;
+  openUpdateReleasePage: (url?: string) => Promise<void>;
+
   updateFormatConvert: (patch: Partial<FormatConvertConfig>) => void;
   updateAudioProcess: (patch: Partial<AudioProcessConfig>) => void;
   updateAdvancedConfig: (patch: Partial<AdvancedModuleConfig>) => void;
@@ -502,7 +510,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   hwAccel: null,
   cacheStats: null,
   platformInfo: null,
-  appVersion: '0.1.1',
+  appVersion: '0.1.2',
+  updateStatus: null,
   presets: FALLBACK_FORMAT_PRESETS,
   activeJob: null,
   isSubmittingJob: false,
@@ -715,15 +724,26 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
       });
     }
 
-    const [versionRes, platformRes, settingsRes, binaryRes, hwRes, cacheRes, presetsRes] =
+    if (updaterStatusUnsubscribe) {
+      updaterStatusUnsubscribe();
+      updaterStatusUnsubscribe = null;
+    }
+    if (typeof api.updater?.onStatus === 'function') {
+      updaterStatusUnsubscribe = api.updater.onStatus((updateStatus) => {
+        set({ updateStatus });
+      });
+    }
+
+    const [versionRes, platformRes, settingsRes, binaryRes, hwRes, cacheRes, presetsRes, updateRes] =
       await Promise.all([
-        api.app.getVersion().catch(() => '0.1.1'),
+        api.app.getVersion().catch(() => '0.1.2'),
         api.app.getPlatform().catch(() => ({ platform: 'darwin', arch: 'arm64' })),
         api.settings.get().catch(() => null),
         api.settings.getBinaryStatus().catch(() => null),
         api.settings.detectHwAccel(false).catch(() => null),
         api.settings.getCacheStats().catch(() => null),
-        api.project?.listPresets ? api.project.listPresets().catch(() => null) : Promise.resolve(null)
+        api.project?.listPresets ? api.project.listPresets().catch(() => null) : Promise.resolve(null),
+        api.updater?.getStatus ? api.updater.getStatus().catch(() => null) : Promise.resolve(null)
       ]);
 
     set((state) => ({
@@ -735,11 +755,20 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
       cacheStats: cacheRes && cacheRes.ok ? cacheRes.data : state.cacheStats,
       presets:
         presetsRes && presetsRes.ok && presetsRes.data.length > 0 ? presetsRes.data : state.presets,
+      updateStatus: updateRes && updateRes.ok ? updateRes.data : state.updateStatus,
       batchConfig:
         settingsRes && settingsRes.ok
           ? { ...state.batchConfig, concurrency: settingsRes.data.batchConcurrency }
           : state.batchConfig
     }));
+
+    if (updateRes && updateRes.ok && updateRes.data.lastRollbackNotice) {
+      get().showToast({
+        type: 'info',
+        title: '已自动回滚异常热更新',
+        detail: updateRes.data.lastRollbackNotice
+      });
+    }
   },
 
   openImportDialog: async () => {
@@ -2411,6 +2440,68 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
         detail: res.error.message
       });
     }
+  },
+
+  checkAppUpdate: async () => {
+    const api = window.ffpgx;
+    if (!api?.updater) return;
+    const res = await api.updater.check();
+    if (res.ok) {
+      set({ updateStatus: res.data });
+      if (res.data.phase === 'up-to-date') {
+        get().showToast({
+          type: 'success',
+          title: `当前已是最新版本 (v${res.data.currentVersion})`
+        });
+      }
+    } else {
+      get().showToast({
+        type: 'error',
+        title: '检查更新失败',
+        detail: res.error.message
+      });
+    }
+  },
+
+  downloadAppUpdate: async () => {
+    const api = window.ffpgx;
+    if (!api?.updater) return;
+    const res = await api.updater.download();
+    if (res.ok) {
+      set({ updateStatus: res.data });
+      if (res.data.phase === 'ready-to-restart') {
+        get().showToast({
+          type: 'success',
+          title: `v${res.data.availableVersion ?? ''} 热更新已就绪`,
+          detail: '点击「重启更新」立即生效，无需重装完整安装包'
+        });
+      }
+    } else {
+      get().showToast({
+        type: 'error',
+        title: '下载热更新失败',
+        detail: res.error.message
+      });
+    }
+  },
+
+  restartAppToApplyUpdate: async () => {
+    const api = window.ffpgx;
+    if (!api?.updater) return;
+    const res = await api.updater.restartToApply();
+    if (!res.ok) {
+      get().showToast({
+        type: 'error',
+        title: '重启应用更新失败',
+        detail: res.error.message
+      });
+    }
+  },
+
+  openUpdateReleasePage: async (url) => {
+    const api = window.ffpgx;
+    if (!api?.updater) return;
+    await api.updater.openReleasePage(url);
   },
 
   updateFormatConvert: (patch) =>

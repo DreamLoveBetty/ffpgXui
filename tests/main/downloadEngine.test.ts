@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   CookieSessionManager,
   formatNetscapeCookies,
-  hasPlatformAuthCookies
+  hasPlatformAuthCookies,
+  hasPlatformGuestCookies
 } from '@main/download/cookieSessionManager';
 import {
   DownloadBinaryResolver,
@@ -23,7 +24,11 @@ import { detectImageExtension } from '@main/download/downloadThumbnailCache';
 import {
   detectPlatformFromExtractor,
   detectPlatformFromUrl,
-  extractUrlsFromText
+  extractUrlsFromText,
+  normalizePlatformUrl,
+  resolveSiteNameFromExtractor,
+  resolveSiteNameFromUrl,
+  sanitizeSiteFolderName
 } from '@main/download/platformDetector';
 import { DEFAULT_APP_SETTINGS, type AppSettings } from '@shared/types';
 
@@ -40,13 +45,20 @@ describe('Online Download Engine (platformDetector, errorTranslator, cookies, re
     await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
-  it('extracts URLs from mixed Chinese share text and detects all 4 supported platforms', () => {
+  it('extracts URLs from mixed Chinese share text and detects core platforms plus generic sites', () => {
     const mixedInput = [
       '78 某博主发布了一篇小红书笔记，快来看吧！ 😆 http://xhslink.com/a/abcDEF123，复制本条信息打开【小红书】App',
       '【绝美风景4K】 https://b23.tv/BV1xx411c7m9！',
       'Check this clip: https://x.com/example_user/status/1900000000000000001.',
       'https://youtu.be/dQw4w9WgXcQ?si=test',
-      'https://example.com/not-supported'
+      '3.89 复制打开抖音，看看【测试作品】 https://v.douyin.com/iRNB56K/复制此链接',
+      'https://vm.tiktok.com/ZM6abc123/',
+      'https://www.pornhub.com/view_video.php?viewkey=ph64000001',
+      'https://www.xvideos.com/video12345/demo_clip',
+      'https://xhamster.com/videos/demo-clip-xh1234',
+      'https://example-video.tv/watch/999',
+      'http://localhost:3000/local-test',
+      'ftp://files.example.com/video.mp4'
     ].join('\n');
 
     const urls = extractUrlsFromText(mixedInput);
@@ -55,22 +67,67 @@ describe('Online Download Engine (platformDetector, errorTranslator, cookies, re
       'https://b23.tv/BV1xx411c7m9',
       'https://x.com/example_user/status/1900000000000000001',
       'https://youtu.be/dQw4w9WgXcQ?si=test',
-      'https://example.com/not-supported'
+      'https://v.douyin.com/iRNB56K/',
+      'https://vm.tiktok.com/ZM6abc123/',
+      'https://www.pornhub.com/view_video.php?viewkey=ph64000001',
+      'https://www.xvideos.com/video12345/demo_clip',
+      'https://xhamster.com/videos/demo-clip-xh1234',
+      'https://example-video.tv/watch/999',
+      'http://localhost:3000/local-test'
     ]);
 
     expect(detectPlatformFromUrl(urls[0])).toBe('xiaohongshu');
     expect(detectPlatformFromUrl(urls[1])).toBe('bilibili');
     expect(detectPlatformFromUrl(urls[2])).toBe('x');
     expect(detectPlatformFromUrl(urls[3])).toBe('youtube');
-    expect(detectPlatformFromUrl(urls[4])).toBeNull();
+    expect(detectPlatformFromUrl(urls[4])).toBe('douyin');
+    expect(detectPlatformFromUrl(urls[5])).toBe('tiktok');
+    expect(detectPlatformFromUrl(urls[6])).toBe('other');
+    expect(detectPlatformFromUrl(urls[7])).toBe('other');
+    expect(detectPlatformFromUrl(urls[8])).toBe('other');
+    expect(detectPlatformFromUrl(urls[9])).toBe('other');
+    expect(detectPlatformFromUrl(urls[10])).toBeNull();
+    expect(detectPlatformFromUrl('ftp://files.example.com/video.mp4')).toBeNull();
+
+    // Douyin URL normalizations (modal_id & iesdouyin share page)
+    expect(
+      normalizePlatformUrl(
+        'https://www.douyin.com/jingxuan?modal_id=7412345678901234567&extra=1',
+        'douyin'
+      )
+    ).toBe('https://www.douyin.com/video/7412345678901234567');
+    expect(
+      normalizePlatformUrl(
+        'https://www.iesdouyin.com/share/video/7412345678901234567/?region=CN',
+        'douyin'
+      )
+    ).toBe('https://www.douyin.com/video/7412345678901234567');
+
+    // Site name resolution & folder sanitization for generic channel
+    expect(resolveSiteNameFromUrl('https://www.pornhub.com/view_video.php?viewkey=1')).toBe(
+      'PornHub'
+    );
+    expect(resolveSiteNameFromUrl('https://www.xvideos.com/video123/demo')).toBe('XVideos');
+    expect(resolveSiteNameFromUrl('https://ge.xhamster.com/videos/demo')).toBe('XHamster');
+    expect(resolveSiteNameFromUrl('https://www.xnxx.com/video-123/demo')).toBe('XNXX');
+    expect(resolveSiteNameFromUrl('https://example-video.tv/watch/999')).toBe('ExampleVideo');
+    expect(sanitizeSiteFolderName('../CON')).toBe('Other');
+    expect(resolveSiteNameFromExtractor('PornHub')).toBe('PornHub');
+    expect(resolveSiteNameFromExtractor('XVideos:quickies')).toBe('XVideos');
+    expect(resolveSiteNameFromExtractor('XHamsterEmbed')).toBe('XHamster');
+    expect(resolveSiteNameFromExtractor('generic')).toBeNull();
 
     expect(detectPlatformFromExtractor('YoutubeTab')).toBe('youtube');
     expect(detectPlatformFromExtractor('Twitter')).toBe('x');
     expect(detectPlatformFromExtractor('BiliBiliBangumi')).toBe('bilibili');
     expect(detectPlatformFromExtractor('XiaoHongShu')).toBe('xiaohongshu');
+    expect(detectPlatformFromExtractor('Douyin')).toBe('douyin');
+    expect(detectPlatformFromExtractor('TikTok')).toBe('tiktok');
+    expect(detectPlatformFromExtractor('vm.tiktok')).toBe('tiktok');
+    expect(detectPlatformFromExtractor('PornHub')).toBeNull();
   });
 
-  it('classifies auth-required errors vs network/JS-runtime errors accurately', () => {
+  it('classifies auth-required errors vs network/JS-runtime errors accurately including Douyin, TikTok, and siteName', () => {
     const ytBot = translateDownloadError(
       "ERROR: [youtube] xyz: Sign in to confirm you're not a bot.",
       'youtube',
@@ -94,6 +151,33 @@ describe('Online Download Engine (platformDetector, errorTranslator, cookies, re
     );
     expect(xhsBlocked.requiresAuth).toBe(true);
     expect(xhsBlocked.error.suggestion).toContain('xsec_token');
+
+    const douyinFreshCookies = translateDownloadError(
+      'ERROR: [Douyin] 74123: Fresh cookies (not necessarily logged in) are needed',
+      'douyin',
+      false
+    );
+    expect(douyinFreshCookies.requiresAuth).toBe(true);
+    expect(douyinFreshCookies.error.code).toBe('DOWNLOAD_AUTH_REQUIRED');
+    expect(douyinFreshCookies.error.suggestion).toContain('登录 抖音 并重试');
+
+    const tiktokBlocked = translateDownloadError(
+      'ERROR: [TikTok] 74123: Your IP address is blocked from accessing this post',
+      'tiktok',
+      false
+    );
+    expect(tiktokBlocked.requiresAuth).toBe(true);
+    expect(tiktokBlocked.error.code).toBe('DOWNLOAD_AUTH_REQUIRED');
+
+    const siteNetworkErr = translateDownloadError(
+      'ERROR: Unable to download webpage: <urlopen error timed out>',
+      'other',
+      false,
+      'PornHub'
+    );
+    expect(siteNetworkErr.requiresAuth).toBe(false);
+    expect(siteNetworkErr.error.code).toBe('DOWNLOAD_NETWORK_ERROR');
+    expect(siteNetworkErr.error.message).toContain('PornHub');
 
     const proxyErr = translateDownloadError(
       'ERROR: Unable to download webpage: <urlopen error timed out>',
@@ -126,6 +210,14 @@ describe('Online Download Engine (platformDetector, errorTranslator, cookies, re
     ).toBe(true);
     expect(
       hasPlatformAuthCookies('x', [{ name: 'SESSDATA', domain: '.bilibili.com', value: 'abc' }])
+    ).toBe(false);
+    expect(
+      hasPlatformGuestCookies('douyin', [
+        { name: 'ttwid', domain: '.douyin.com', value: 'fresh_ttwid_value' }
+      ])
+    ).toBe(true);
+    expect(
+      hasPlatformGuestCookies('douyin', [{ name: 'other', domain: '.douyin.com', value: 'abc' }])
     ).toBe(false);
 
     const cookieManager = new CookieSessionManager({
@@ -743,6 +835,133 @@ process.exit(0);
     await access(xDone.thumbnailPath!);
     await manager.removeTask(xTask.id);
     await expect(access(xDone.thumbnailPath!)).rejects.toThrow();
+  });
+
+  it('routes Douyin, TikTok, and generic sites (PornHub/XVideos/XHamster) into site-named subfolders and reconciles extractor folder', async () => {
+    if (process.platform === 'win32') return;
+
+    const root = await makeTempDir();
+    const userDataDir = join(root, 'userData');
+    const downloadsRoot = join(root, 'Downloads');
+    const mockBinDir = join(root, 'mock-bin');
+    await mkdir(mockBinDir, { recursive: true });
+
+    const mockYtDlpPath = join(mockBinDir, 'yt-dlp');
+    const mockScript = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+if (args.includes('--version')) {
+  console.log('2026.12.06');
+  process.exit(0);
+}
+const outIdx = args.indexOf('-o');
+const outTemplate = outIdx >= 0 ? args[outIdx + 1] : '';
+const outDir = path.dirname(outTemplate);
+fs.mkdirSync(outDir, { recursive: true });
+const url = args[args.length - 1] || '';
+
+let extractor = 'generic';
+let fileName = 'generic.mp4';
+let title = 'Generic Video';
+if (url.includes('douyin.com')) {
+  extractor = 'Douyin';
+  fileName = 'douyin_clip.mp4';
+  title = '抖音测试视频';
+} else if (url.includes('tiktok.com')) {
+  extractor = 'TikTok';
+  fileName = 'tiktok_clip.mp4';
+  title = 'TikTok Test';
+} else if (url.includes('pornhub.com') || url.includes('mirror-link.example')) {
+  extractor = 'PornHub';
+  fileName = url.includes('mirror-link.example') ? 'mirror_ph.mp4' : 'ph_clip.mp4';
+  title = 'PornHub Demo';
+} else if (url.includes('xvideos.com')) {
+  extractor = 'XVideos';
+  fileName = 'xv_clip.mp4';
+  title = 'XVideos Demo';
+} else if (url.includes('xhamster.com')) {
+  extractor = 'XHamster';
+  fileName = 'xh_clip.mp4';
+  title = 'XHamster Demo';
+}
+
+const finalFile = path.join(outDir, fileName);
+fs.writeFileSync(finalFile, 'fake-mp4-data');
+console.log('FFPGX_META_EXTRACTOR:' + extractor);
+console.log('FFPGX_META_TITLE:' + title);
+console.log('FFPGX_META_HEIGHT:1080');
+console.log('FFPGX_PROGRESS:100.0%|1000|1000|NA|5.00MiB/s|00:00');
+console.log('FFPGX_FINAL_PATH:' + finalFile);
+process.exit(0);
+`;
+    await writeFile(mockYtDlpPath, mockScript, 'utf8');
+    await chmod(mockYtDlpPath, 0o755);
+
+    const settings: AppSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      customYtDlpPath: mockYtDlpPath,
+      defaultDownloadDir: downloadsRoot,
+      downloadConcurrency: 2,
+      downloadSubfolderByPlatform: true
+    };
+
+    const resolver = new DownloadBinaryResolver({
+      userDataDir,
+      isPackaged: false,
+      appRootPath: root,
+      pathEnv: '',
+      extraPathDirs: []
+    });
+    const cookieManager = new CookieSessionManager({
+      configDir: join(userDataDir, 'config'),
+      cacheDir: join(userDataDir, 'cache')
+    });
+    const downloadStore = new DownloadStore({ configDir: join(userDataDir, 'config') });
+
+    const manager = new DownloadManager({
+      binaryResolver: resolver,
+      cookieManager,
+      downloadStore,
+      getSettings: async () => settings,
+      getFfmpegPath: async () => '/fake/bin/ffmpeg'
+    });
+
+    const created = await manager.enqueueDownloads({
+      rawInput: [
+        'https://www.douyin.com/jingxuan?modal_id=7412345678901234567',
+        'https://vm.tiktok.com/ZM6abc123/',
+        'https://www.pornhub.com/view_video.php?viewkey=ph64000001',
+        'https://www.xvideos.com/video12345/demo',
+        'https://xhamster.com/videos/demo-xh1',
+        'https://mirror-link.example/watch/abc'
+      ].join('\n'),
+      qualityPreset: 'best'
+    });
+
+    expect(created).toHaveLength(6);
+    expect(created[0]?.normalizedUrl).toBe('https://www.douyin.com/video/7412345678901234567');
+
+    await waitUntil(async () => {
+      const { tasks } = await manager.listTasks();
+      return created.every((c) => tasks.find((t) => t.id === c.id)?.status === 'completed');
+    });
+
+    const allTasks = (await manager.listTasks()).tasks;
+    const byId = new Map(allTasks.map((t) => [t.id, t]));
+
+    expect(byId.get(created[0]!.id)?.outputPath).toBe(join(downloadsRoot, 'Douyin', 'douyin_clip.mp4'));
+    expect(byId.get(created[1]!.id)?.outputPath).toBe(join(downloadsRoot, 'TikTok', 'tiktok_clip.mp4'));
+    expect(byId.get(created[2]!.id)?.outputPath).toBe(join(downloadsRoot, 'PornHub', 'ph_clip.mp4'));
+    expect(byId.get(created[3]!.id)?.outputPath).toBe(join(downloadsRoot, 'XVideos', 'xv_clip.mp4'));
+    expect(byId.get(created[4]!.id)?.outputPath).toBe(join(downloadsRoot, 'XHamster', 'xh_clip.mp4'));
+
+    // Mirror/short link whose URL originally resolved to MirrorLink gets moved to PornHub/ via extractor reconciliation
+    const reconciled = byId.get(created[5]!.id)!;
+    expect(reconciled.siteName).toBe('PornHub');
+    expect(reconciled.outputDir).toBe(join(downloadsRoot, 'PornHub'));
+    expect(reconciled.outputPath).toBe(join(downloadsRoot, 'PornHub', 'mirror_ph.mp4'));
+    await access(reconciled.outputPath!);
   });
 });
 

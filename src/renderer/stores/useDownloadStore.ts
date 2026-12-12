@@ -89,7 +89,10 @@ const DEFAULT_AUTH_STATES: PlatformAuthState[] = [
     authSource: 'none',
     cookieCount: 0,
     cookiesFilePath: null
-  }
+  },
+  { platform: 'douyin', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
+  { platform: 'tiktok', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
+  { platform: 'other', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null }
 ];
 
 export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
@@ -284,12 +287,17 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
       useWorkspaceStore.getState().showToast({
         type: 'info',
         title: '请先粘贴视频链接',
-        detail: '支持 YouTube、X、B 站和小红书链接或分享文案'
+        detail: '支持 YouTube、X、B 站、小红书、抖音、TikTok 及 yt-dlp 通用站点链接'
       });
       return false;
     }
 
     const appSettings = useWorkspaceStore.getState().settings;
+    const probeMatchesRawInput =
+      Boolean(state.probeResult) &&
+      (rawInput === state.probeResult!.normalizedUrl || rawInput === state.probeResult!.inputUrl);
+    const resolvedSiteNameHint =
+      overrides.siteNameHint ?? (probeMatchesRawInput ? state.probeResult?.siteName : undefined);
     set({ isStarting: true });
     try {
       const req: DownloadStartRequest = {
@@ -300,7 +308,10 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
         outputRootDir: overrides.outputRootDir ?? appSettings.defaultDownloadDir,
         subfolderByPlatform:
           overrides.subfolderByPlatform ?? appSettings.downloadSubfolderByPlatform,
-        platformHint: overrides.platformHint ?? state.probeResult?.platform
+        platformHint:
+          overrides.platformHint ??
+          (probeMatchesRawInput ? state.probeResult?.platform : undefined),
+        ...(resolvedSiteNameHint ? { siteNameHint: resolvedSiteNameHint } : {})
       };
       const res = await api.start(req);
       if (!res.ok) {
@@ -325,13 +336,20 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
         };
       });
 
+      const singleLabel =
+        created[0]?.platform === 'other' && created[0]?.siteName
+          ? created[0].siteName
+          : created[0]
+            ? PLATFORM_UI_MAP[created[0].platform].shortLabel
+            : '';
+
       useWorkspaceStore.getState().showToast({
         type: 'success',
         title:
           created.length === 1
-            ? `已加入 ${PLATFORM_UI_MAP[created[0].platform].shortLabel} 下载队列`
+            ? `已加入 ${singleLabel} 下载队列`
             : `已将 ${created.length} 个在线视频加入下载队列`,
-        detail: '公开视频默认免登下载，若遇权限或风控将自动提示登录'
+        detail: '公开视频默认免登下载，若遇权限或风控将自动提示登录或导入 cookies.txt'
       });
       return true;
     } finally {

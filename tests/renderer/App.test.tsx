@@ -7,6 +7,7 @@ import {
   type DownloadPlatform,
   type DownloadProgressPayload,
   type DownloadTaskRecord,
+  type HotUpdateStatus,
   type JobProgressEvent,
   type JobSpec,
   type MediaInfo,
@@ -115,6 +116,7 @@ function createMockWindowApi(mediaList: MediaInfo[]) {
   let jobListener: ((event: JobProgressEvent) => void) | null = null;
   let batchListener: ((state: BatchTaskState) => void) | null = null;
   let openSettingsListener: (() => void) | null = null;
+  let updateStatusListener: ((status: HotUpdateStatus) => void) | null = null;
   let downloadProgressListener: ((payload: DownloadProgressPayload) => void) | null = null;
   let downloadAuthListener: ((states: PlatformAuthState[]) => void) | null = null;
   let presetsStore: Preset[] = [...FALLBACK_FORMAT_PRESETS];
@@ -123,7 +125,10 @@ function createMockWindowApi(mediaList: MediaInfo[]) {
     { platform: 'youtube', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
     { platform: 'x', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
     { platform: 'bilibili', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
-    { platform: 'xiaohongshu', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null }
+    { platform: 'xiaohongshu', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
+    { platform: 'douyin', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
+    { platform: 'tiktok', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
+    { platform: 'other', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null }
   ];
 
   const api: WindowApi = {
@@ -493,11 +498,18 @@ function createMockWindowApi(mediaList: MediaInfo[]) {
             id: `dl_mock_${downloadTasksStore.length + 1}`,
             platform: req.rawInput.includes('xhslink')
               ? 'xiaohongshu'
-              : req.rawInput.includes('x.com')
-                ? 'x'
-                : req.rawInput.includes('bilibili')
-                  ? 'bilibili'
-                  : 'youtube',
+              : req.rawInput.includes('douyin')
+                ? 'douyin'
+                : req.rawInput.includes('tiktok')
+                  ? 'tiktok'
+                  : req.rawInput.includes('pornhub')
+                    ? 'other'
+                    : req.rawInput.includes('x.com')
+                      ? 'x'
+                      : req.rawInput.includes('bilibili')
+                        ? 'bilibili'
+                        : 'youtube',
+            ...(req.rawInput.includes('pornhub') ? { siteName: 'PornHub' } : {}),
             sourceUrl: req.rawInput,
             normalizedUrl: req.rawInput,
             title: '示例在线视频',
@@ -592,6 +604,45 @@ function createMockWindowApi(mediaList: MediaInfo[]) {
           downloadAuthListener = null;
         };
       })
+    },
+    updater: {
+      getStatus: vi.fn().mockResolvedValue({
+        ok: true,
+        data: {
+          phase: 'idle',
+          currentVersion: '0.1.0',
+          shellVersion: '0.1.0',
+          isHotLoaded: false
+        } satisfies HotUpdateStatus
+      }),
+      check: vi.fn().mockResolvedValue({
+        ok: true,
+        data: {
+          phase: 'up-to-date',
+          currentVersion: '0.1.0',
+          shellVersion: '0.1.0',
+          isHotLoaded: false
+        } satisfies HotUpdateStatus
+      }),
+      download: vi.fn().mockResolvedValue({
+        ok: true,
+        data: {
+          phase: 'ready-to-restart',
+          currentVersion: '0.1.0',
+          shellVersion: '0.1.0',
+          isHotLoaded: false,
+          availableVersion: '0.2.0',
+          downloadProgress: 100
+        } satisfies HotUpdateStatus
+      }),
+      restartToApply: vi.fn().mockResolvedValue({ ok: true, data: undefined }),
+      openReleasePage: vi.fn().mockResolvedValue({ ok: true, data: undefined }),
+      onStatus: vi.fn().mockImplementation((listener) => {
+        updateStatusListener = listener;
+        return () => {
+          updateStatusListener = null;
+        };
+      })
     }
   };
 
@@ -608,6 +659,9 @@ function createMockWindowApi(mediaList: MediaInfo[]) {
     },
     emitOpenSettings: () => {
       openSettingsListener?.();
+    },
+    emitUpdateStatus: (status: HotUpdateStatus) => {
+      updateStatusListener?.(status);
     },
     emitDownloadProgress: (payload: DownloadProgressPayload) => {
       downloadTasksStore = payload.tasks;
@@ -639,7 +693,10 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
         { platform: 'youtube', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
         { platform: 'x', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
         { platform: 'bilibili', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
-        { platform: 'xiaohongshu', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null }
+        { platform: 'xiaohongshu', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
+        { platform: 'douyin', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
+        { platform: 'tiktok', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
+        { platform: 'other', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null }
       ],
       rawUrlInput: '',
       qualityPreset: 'best',
@@ -663,6 +720,7 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
       inspectorTab: 'video',
       assets: [],
       selectedAssetId: null,
+      updateStatus: null,
       assetThumbnails: {},
       assetWaveforms: {},
       proxyStates: {},
@@ -2117,6 +2175,86 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
     );
   });
 
+  it('detects Douyin share text, TikTok, and generic PornHub URLs live and renders site-specific card badges & cookie-only auth controls', async () => {
+    const { api, emitDownloadProgress } = createMockWindowApi([]);
+    window.ffpgx = api;
+
+    render(<App />);
+
+    const nav = screen.getByRole('navigation', { name: '主功能导航' });
+    fireEvent.click(within(nav).getByRole('button', { name: '在线下载' }));
+
+    const input = screen.getByLabelText('视频链接输入框');
+    fireEvent.change(input, {
+      target: {
+        value: [
+          '3.89 复制打开抖音 https://v.douyin.com/iRNB56K/复制此链接',
+          'https://vm.tiktok.com/ZM6abc123/',
+          'https://www.pornhub.com/view_video.php?viewkey=ph64000001'
+        ].join('\n')
+      }
+    });
+
+    expect(screen.getByRole('button', { name: '批量下载 (3)' })).toBeInTheDocument();
+    expect(screen.getByText('已识别：').parentElement).toHaveTextContent('抖音');
+    expect(screen.getByText('已识别：').parentElement).toHaveTextContent('TikTok');
+    expect(screen.getByText('已识别：').parentElement).toHaveTextContent('PornHub');
+
+    act(() => {
+      emitDownloadProgress({
+        tasks: [
+          {
+            id: 'dl_ph_done',
+            platform: 'other',
+            siteName: 'PornHub',
+            sourceUrl: 'https://www.pornhub.com/view_video.php?viewkey=ph64000001',
+            normalizedUrl: 'https://www.pornhub.com/view_video.php?viewkey=ph64000001',
+            title: 'PornHub Demo Clip',
+            qualityPreset: 'best',
+            audioOnly: false,
+            downloadSubtitles: false,
+            outputDir: '/tmp/Downloads/ffpgXui/PornHub',
+            status: 'completed',
+            progress: 100,
+            usedAuth: false,
+            createdAt: '2026-12-12T10:00:00Z',
+            updatedAt: '2026-12-12T10:01:00Z'
+          },
+          {
+            id: 'dl_ph_auth',
+            platform: 'other',
+            siteName: 'PornHub',
+            sourceUrl: 'https://www.pornhub.com/view_video.php?viewkey=ph64000002',
+            normalizedUrl: 'https://www.pornhub.com/view_video.php?viewkey=ph64000002',
+            title: 'PornHub Cookie Required Clip',
+            qualityPreset: 'best',
+            audioOnly: false,
+            downloadSubtitles: false,
+            outputDir: '/tmp/Downloads/ffpgXui/PornHub',
+            status: 'auth_required',
+            progress: 0,
+            usedAuth: false,
+            error: {
+              code: 'DOWNLOAD_AUTH_REQUIRED',
+              message: 'PornHub 该内容需要登录 Cookie 才能下载',
+              suggestion: '请点击导入 cookies.txt'
+            },
+            createdAt: '2026-12-12T10:02:00Z',
+            updatedAt: '2026-12-12T10:02:10Z'
+          }
+        ]
+      });
+    });
+
+    const doneCard = document.querySelector('[data-download-card="dl_ph_done"]') as HTMLElement;
+    expect(within(doneCard).getByText('SAVED · PORNHUB')).toBeInTheDocument();
+
+    const authCard = document.querySelector('[data-download-card="dl_ph_auth"]') as HTMLElement;
+    expect(within(authCard).queryByRole('button', { name: /登录.*并重试/ })).not.toBeInTheDocument();
+    expect(within(authCard).getByRole('button', { name: '导入 cookies.txt' })).toBeInTheDocument();
+    expect(within(authCard).getByRole('button', { name: '重试' })).toBeInTheDocument();
+  });
+
   it('renders 0.5-second precision timeline ruler ticks at default zoom', async () => {
     const { api } = createMockWindowApi([]);
     window.ffpgx = api;
@@ -2304,5 +2442,48 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
       document.documentElement.animate = origAnimate;
       window.matchMedia = origMatchMedia;
     }
+  });
+
+  it('displays hot-update badge in TopBar, downloads update in SettingsModal, and triggers restart to apply', async () => {
+    const { api, emitUpdateStatus } = createMockWindowApi([]);
+    window.ffpgx = api;
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(api.updater.getStatus).toHaveBeenCalledTimes(1);
+    });
+
+    // Emit available hot update -> TopBar displays orange update pill
+    act(() => {
+      emitUpdateStatus({
+        phase: 'available',
+        currentVersion: '0.1.0',
+        shellVersion: '0.1.0',
+        isHotLoaded: false,
+        availableVersion: '0.2.0',
+        minShellVersion: '0.1.2',
+        bundleSizeBytes: 512 * 1024,
+        releaseNotes: '修复下载封面与新增快捷键'
+      });
+    });
+
+    const topUpdateBtn = await screen.findByRole('button', { name: '新版本 v0.2.0' });
+    fireEvent.click(topUpdateBtn);
+
+    // Clicking opens SettingsModal showing hot-update action
+    const downloadUpdateBtn = await screen.findByRole('button', { name: '立即热更新' });
+    expect(screen.getByText(/修复下载封面与新增快捷键/)).toBeInTheDocument();
+    fireEvent.click(downloadUpdateBtn);
+
+    await waitFor(() => {
+      expect(api.updater.download).toHaveBeenCalledTimes(1);
+    });
+
+    const restartBtn = await screen.findByRole('button', { name: '立即重启生效' });
+    fireEvent.click(restartBtn);
+    await waitFor(() => {
+      expect(api.updater.restartToApply).toHaveBeenCalledTimes(1);
+    });
   });
 });

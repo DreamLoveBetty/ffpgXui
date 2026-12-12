@@ -28,7 +28,15 @@ export const WorkspaceModuleIdSchema = z.enum([
   'online-download'
 ]);
 
-export const DownloadPlatformSchema = z.enum(['youtube', 'x', 'bilibili', 'xiaohongshu']);
+export const DownloadPlatformSchema = z.enum([
+  'youtube',
+  'x',
+  'bilibili',
+  'xiaohongshu',
+  'douyin',
+  'tiktok',
+  'other'
+]);
 
 export const DownloadQualityPresetSchema = z.enum([
   'best',

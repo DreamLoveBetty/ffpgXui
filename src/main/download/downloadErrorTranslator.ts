@@ -16,11 +16,12 @@ export interface TranslatedDownloadError {
 export function translateDownloadError(
   rawStderr: string,
   platform: DownloadPlatform | null,
-  usedAuth = false
+  usedAuth = false,
+  siteName?: string
 ): TranslatedDownloadError {
   const stderr = (rawStderr || '').trim();
   const lower = stderr.toLowerCase();
-  const platformName = platform ? getPlatformLabel(platform) : '目标平台';
+  const platformName = platform ? getPlatformLabel(platform, siteName) : '目标平台';
 
   // 1. YouTube anti-bot / age gate / private / members-only
   if (
@@ -178,6 +179,56 @@ export function translateDownloadError(
     };
   }
 
+  // 4.5 Douyin fresh cookies / anti-bot verification
+  if (
+    platform === 'douyin' &&
+    (lower.includes('fresh cookies') ||
+      lower.includes('not necessarily logged in') ||
+      lower.includes('ttwid') ||
+      lower.includes('ac_nonce') ||
+      lower.includes('captcha') ||
+      lower.includes('verify') ||
+      lower.includes('unable to extract') ||
+      lower.includes('http error 403'))
+  ) {
+    return {
+      requiresAuth: true,
+      authReason: '抖音需要新鲜浏览器 Cookie 或滑块验证',
+      error: createErrorInfo(
+        'DOWNLOAD_AUTH_REQUIRED',
+        '抖音解析需要有效的浏览器新鲜 Cookie（或触发了验证）',
+        usedAuth
+          ? '当前保存的抖音 Cookie 可能已过期，请点击「登录 抖音 并重试」重新打开隔离窗口刷新验证后关闭，或导入最新 cookies.txt。'
+          : '请点击「登录 抖音 并重试」在隔离窗口扫码登录（或加载页面/通过滑块验证后关闭窗口），应用将自动导出新鲜 Cookie 重试下载。',
+        stderr,
+        true
+      )
+    };
+  }
+
+  // 4.6 TikTok fresh cookies / IP block / captcha
+  if (
+    platform === 'tiktok' &&
+    (lower.includes('fresh cookies') ||
+      lower.includes('your ip address is blocked') ||
+      lower.includes('captcha') ||
+      lower.includes('status code 10204') ||
+      lower.includes('unable to extract webpage video data') ||
+      lower.includes('http error 403'))
+  ) {
+    return {
+      requiresAuth: true,
+      authReason: 'TikTok 风控限流或需要登录会话',
+      error: createErrorInfo(
+        'DOWNLOAD_AUTH_REQUIRED',
+        'TikTok 触发风控拦截、IP 限制或需要验证 Cookie',
+        '请点击「登录 TikTok 并重试」完成登录验证后重试，或切换干净的代理节点。',
+        stderr,
+        true
+      )
+    };
+  }
+
   // 5. Missing JS runtime (YouTube EJS)
   if (
     lower.includes('javascript runtime') ||
@@ -212,7 +263,8 @@ export function translateDownloadError(
     lower.includes('ssl:') ||
     lower.includes('certificate verify failed')
   ) {
-    const needsProxyHint = platform === 'youtube' || platform === 'x';
+    const needsProxyHint = platform === 'youtube' || platform === 'x' || platform === 'tiktok';
+    const isOther = platform === 'other';
     return {
       requiresAuth: false,
       error: createErrorInfo(
@@ -220,7 +272,9 @@ export function translateDownloadError(
         `无法连接到 ${platformName} 服务器（网络超时或代理异常）`,
         needsProxyHint
           ? '请检查本地代理工具是否开启，并在「设置 / 代理配置」中切换系统代理或填写正确的 HTTP/SOCKS5 代理地址。'
-          : '请检查网络连接是否正常，如开启了全局代理可尝试切换为「直连」后重试。',
+          : isOther
+            ? '请检查网络连接；访问海外站点请开启系统/自定义代理，访问国内站点可尝试切换为「直连」。'
+            : '请检查网络连接是否正常，如开启了全局代理可尝试切换为「直连」后重试。',
         stderr,
         true
       )
@@ -266,7 +320,7 @@ export function translateDownloadError(
       error: createErrorInfo(
         'DOWNLOAD_UNSUPPORTED_URL',
         '暂不支持解析该链接地址',
-        '请粘贴来自 YouTube、X (Twitter)、B 站或小红书的视频页面链接。',
+        '请粘贴来自 YouTube、X、B 站、小红书、抖音、TikTok 或 yt-dlp 支持站点的具体视频详情页链接。',
         stderr,
         false
       )

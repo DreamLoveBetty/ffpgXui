@@ -21,6 +21,7 @@ export interface CacheRemoteThumbnailOptions {
   proxyMode: AppSettings['downloadProxyMode'];
   proxyUrl?: string | null;
   timeoutMs?: number;
+  refererUrl?: string;
 }
 
 /**
@@ -61,10 +62,13 @@ export function detectImageExtension(buf: Buffer): CachedImageExtension | null {
 }
 
 /**
- * Builds platform-aware HTTP headers so hotlink-protected CDNs (e.g. XHS, Bilibili)
+ * Builds platform-aware HTTP headers so hotlink-protected CDNs (e.g. XHS, Bilibili, Douyin)
  * accept cover image requests cleanly from the main process.
  */
-export function getThumbnailRequestHeaders(platform: DownloadPlatform): Record<string, string> {
+export function getThumbnailRequestHeaders(
+  platform: DownloadPlatform,
+  refererUrl?: string
+): Record<string, string> {
   const headers: Record<string, string> = {
     'User-Agent': DESKTOP_USER_AGENT,
     Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
@@ -74,6 +78,19 @@ export function getThumbnailRequestHeaders(platform: DownloadPlatform): Record<s
     headers['Referer'] = 'https://www.xiaohongshu.com/';
   } else if (platform === 'bilibili') {
     headers['Referer'] = 'https://www.bilibili.com/';
+  } else if (platform === 'douyin') {
+    headers['Referer'] = 'https://www.douyin.com/';
+  } else if (platform === 'tiktok') {
+    headers['Referer'] = 'https://www.tiktok.com/';
+  } else if (platform === 'other' && refererUrl) {
+    try {
+      const parsed = new URL(refererUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        headers['Referer'] = `${parsed.origin}/`;
+      }
+    } catch {
+      // Ignore malformed refererUrl
+    }
   }
 
   return headers;
@@ -173,7 +190,7 @@ export async function cacheRemoteThumbnail(
     }
 
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const headers = getThumbnailRequestHeaders(options.platform);
+    const headers = getThumbnailRequestHeaders(options.platform, options.refererUrl);
 
     const buf =
       options.proxyMode === 'custom' && options.proxyUrl?.trim()

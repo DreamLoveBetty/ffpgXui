@@ -61,6 +61,12 @@ function createSafeIpcRouter(): IpcRouter {
 }
 
 function resolveAppVersion(): string {
+  const activeHotVersion = (
+    globalThis as { __ffpgxBootContext?: { activeVersion?: string } }
+  ).__ffpgxBootContext?.activeVersion;
+  if (typeof activeHotVersion === 'string' && activeHotVersion.trim().length > 0) {
+    return activeHotVersion.trim();
+  }
   if (!app.isPackaged) {
     const candidates = [
       join(app.getAppPath(), 'package.json'),

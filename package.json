@@ -1,6 +1,7 @@
 {
   "name": "ffpgxui",
-  "version": "0.1.1",
+  "version": "0.1.2",
+  "ffpgxMinShellVersion": "0.1.2",
   "description": "Cross-platform desktop video processing workstation powered by FFmpeg & ffprobe",
   "license": "GPL-3.0-only",
   "main": "./out/main/index.js",
@@ -15,6 +16,7 @@
     "ytdlp:fetch": "node scripts/fetch-ytdlp.mjs",
     "bins:fetch": "node scripts/fetch-ffmpeg.mjs && node scripts/fetch-ytdlp.mjs",
     "icons:generate": "node scripts/generate-icons.mjs",
+    "hotupdate:pack": "pnpm build && node scripts/build-hotupdate.mjs",
     "dist:dir": "pnpm build && electron-builder --dir --config electron-builder.yml",
     "dist:mac": "pnpm build && electron-builder --mac dmg --config electron-builder.yml",
     "dist:win": "pnpm build && electron-builder --win nsis --config electron-builder.yml"

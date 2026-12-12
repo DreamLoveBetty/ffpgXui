@@ -80,12 +80,30 @@ export function hasPlatformAuthCookies(
   });
 }
 
+export function hasPlatformGuestCookies(
+  platform: DownloadPlatform,
+  cookies: Array<{ name: string; domain?: string; value?: string }>
+): boolean {
+  const meta = PLATFORM_META[platform];
+  const guestNames = meta.guestCookieNames;
+  if (!guestNames || guestNames.length === 0) return false;
+  const guestSet = new Set(guestNames);
+  return cookies.some((cookie) => {
+    if (!guestSet.has(cookie.name) || !cookie.value) return false;
+    const domain = (cookie.domain ?? '').toLowerCase().replace(/^\./, '');
+    return meta.cookieDomains.some((allowed) => domain === allowed || domain.endsWith(`.${allowed}`));
+  });
+}
+
 function createEmptyAuthMap(): PersistedAuthMap {
   return {
     youtube: { loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
     x: { loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
     bilibili: { loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
-    xiaohongshu: { loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null }
+    xiaohongshu: { loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
+    douyin: { loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
+    tiktok: { loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
+    other: { loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null }
   };
 }
 
@@ -190,8 +208,17 @@ export class CookieSessionManager {
       };
     }
 
-    const { BrowserWindow: ElectronBrowserWindow, session: electronSession } = await import('electron');
     const meta = PLATFORM_META[platform];
+    if (!meta.supportsLoginWindow || !meta.loginUrl) {
+      throw createErrorInfo(
+        'UNSUPPORTED_LOGIN_WINDOW',
+        '通用站点不支持单一固定登录页',
+        '请点击「导入 cookies.txt」为目标站点提供 Netscape 格式 Cookie 文件。'
+      );
+    }
+    const loginUrl = meta.loginUrl;
+
+    const { BrowserWindow: ElectronBrowserWindow, session: electronSession } = await import('electron');
     const partitionSession = electronSession.fromPartition(meta.partitionName);
 
     // Strip Electron/app tokens from UA so platforms (especially Google/YouTube & XHS)
@@ -235,14 +262,19 @@ export class CookieSessionManager {
       let settled = false;
       let autoCloseTimer: NodeJS.Timeout | null = null;
 
-      const inspectPartitionCookies = async (): Promise<{ loggedIn: boolean; cookies: Cookie[] }> => {
+      const inspectPartitionCookies = async (): Promise<{
+        loggedIn: boolean;
+        hasGuestSession: boolean;
+        cookies: Cookie[];
+      }> => {
         try {
           const allCookies = await partitionSession.cookies.get({});
           const relevant = filterCookiesForPlatform(platform, allCookies);
           const authenticated = hasPlatformAuthCookies(platform, relevant);
-          return { loggedIn: authenticated, cookies: relevant };
+          const hasGuestSession = !authenticated && hasPlatformGuestCookies(platform, relevant);
+          return { loggedIn: authenticated, hasGuestSession, cookies: relevant };
         } catch {
-          return { loggedIn: false, cookies: [] };
+          return { loggedIn: false, hasGuestSession: false, cookies: [] };
         }
       };
 
@@ -257,8 +289,8 @@ export class CookieSessionManager {
         partitionSession.cookies.removeListener('changed', onCookieChanged);
         this.activeLoginWindows.delete(platform);
 
-        const { loggedIn, cookies } = await inspectPartitionCookies();
-        if (loggedIn) {
+        const { loggedIn, hasGuestSession, cookies } = await inspectPartitionCookies();
+        if (loggedIn || hasGuestSession) {
           await this.recordSessionLogin(platform, cookies.length);
           await this.writeTempCookiesFile(platform, cookies);
         }
@@ -267,7 +299,7 @@ export class CookieSessionManager {
         resolvePromise({
           platform,
           loggedIn: authState.loggedIn,
-          canceled: !loggedIn && canceled,
+          canceled: !authState.loggedIn && canceled,
           authState
         });
       };
@@ -300,7 +332,7 @@ export class CookieSessionManager {
         void finish(true);
       });
 
-      void loginWin.loadURL(meta.loginUrl, { userAgent: cleanChromeUa }).catch(() => {
+      void loginWin.loadURL(loginUrl, { userAgent: cleanChromeUa }).catch(() => {
         // User can still navigate or close window if initial load fails due to proxy
       });
     });

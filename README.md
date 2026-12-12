@@ -2,11 +2,11 @@
 
 面向大众与剪辑新手的跨平台（macOS / Windows）桌面视频后期处理工作台。基于 **Electron + React + TypeScript** 与内嵌全功能静态 **GPLv3 FFmpeg / ffprobe** 及 **yt-dlp + Deno** 构建，离线开箱即用、零命令行门槛。
 
-[![Release](https://img.shields.io/badge/Release-v0.1.1-EA580C?style=flat-square)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v0.1.2-EA580C?style=flat-square)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20(arm64%20%7C%20x64)%20%7C%20Windows%20(x64)-111827?style=flat-square)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--3.0--only-2563EB?style=flat-square)](LICENSE)
 
-> 安装包直达下载：[GitHub Releases (`v0.1.1`)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest)
+> 安装包直达下载：[GitHub Releases (`v0.1.2`)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest)
 
 <p align="center">
   <picture>
@@ -42,7 +42,7 @@
 4. **音频处理**：提取音频（MP3 / AAC / WAV / FLAC）、视频静音、替换原声、混入 BGM、音量增益与 EBU R128 响度归一化（`loudnorm`）、音频淡入/淡出。
 5. **高级功能**：SRT/ASS 字幕硬烧录与软封装、按目标体积（MB）两遍智能压缩、单帧/间隔/关键帧序列截帧、高质量调色板 GIF 制作，以及默认折叠在「专业模式」内的实时 FFmpeg 命令预览与安全自定义参数。
 6. **批量处理**：支持「批量格式转换」与「批量视频编辑」并发队列（1–4 路可调），单点失败中文隔离不中断其余任务，支持随时取消并零残留清理临时文件与重试失败项；支持 `.ffpgx` 轻量工程保存/重开与缺失素材一键重定位。
-7. **在线下载**：内嵌 `yt-dlp` 与 `Deno` JS 运行时，支持 YouTube / X / B 站 / 小红书等平台多链接解析、画质与封装格式选择、系统/自定义代理切换及按需隔离登录窗，下载后可一键导入工作台继续剪辑或批量转码。
+7. **在线下载与增量热更新**：内嵌 `yt-dlp` 与 `Deno` JS 运行时，支持 YouTube / X / B 站 / 小红书 / 抖音 / TikTok 及 PornHub、XVideos、XHamster 等 1,700+ 站点与直链多链接解析、按平台/站点名自动建子目录归档、系统/自定义代理切换及按需隔离登录窗，下载后可一键导入工作台继续剪辑或批量转码；同时内置应用内免签名增量热更新（`v0.1.2+` 基础壳支持）与崩溃自动回滚。
 
 ---
 
@@ -50,11 +50,12 @@
 
 `ffpgXui` 安装包已内嵌对应架构的静态 **FFmpeg / ffprobe** 与 **yt-dlp / Deno**（`resources/bin/<platform>-<arch>/`），安装后无需单独配置系统环境变量即可离线使用。
 
-可前往 [GitHub Releases (`v0.1.1`)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest) 直接下载对应平台安装包：
+可前往 [GitHub Releases (`v0.1.2`)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest) 直接下载对应平台安装包：
 
-- **macOS Apple Silicon (M 系列)**：`ffpgXui-0.1.1-mac-arm64.dmg`
-- **macOS Intel (x64)**：`ffpgXui-0.1.1-mac-x64.dmg`
-- **Windows (64 位)**：`ffpgXui-0.1.1-win-x64-setup.exe`
+- **macOS Apple Silicon (M 系列)**：`ffpgXui-0.1.2-mac-arm64.dmg`
+- **macOS Intel (x64)**：`ffpgXui-0.1.2-mac-x64.dmg`
+- **Windows (64 位)**：`ffpgXui-0.1.2-win-x64-setup.exe`
+- **应用内免签名增量热更新包**：`ffpgXui-0.1.2-hotupdate.tar.gz` 与 `hotupdate-manifest.json`
 - **校验清单**：`SHA256SUMS.txt`
 
 ### macOS（`.dmg` 安装包）

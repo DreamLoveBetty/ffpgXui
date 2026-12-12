@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Cpu, FolderOpen, Save, Settings, Upload } from 'lucide-react';
+import { ArrowUpCircle, Check, Cpu, FolderOpen, RotateCw, Save, Settings, Upload } from 'lucide-react';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { BrandMark } from '@renderer/components/common/BrandMark';
 
@@ -10,6 +10,8 @@ export function TopBar() {
   const binaryStatus = useWorkspaceStore((s) => s.binaryStatus);
   const setSettingsOpen = useWorkspaceStore((s) => s.setSettingsOpen);
   const setExportOpen = useWorkspaceStore((s) => s.setExportOpen);
+  const updateStatus = useWorkspaceStore((s) => s.updateStatus);
+  const restartAppToApplyUpdate = useWorkspaceStore((s) => s.restartAppToApplyUpdate);
   const saveProjectFile = useWorkspaceStore((s) => s.saveProjectFile);
   const openProjectFile = useWorkspaceStore((s) => s.openProjectFile);
 
@@ -133,8 +135,42 @@ export function TopBar() {
         )}
       </div>
 
-      {/* Right: HW Accel Badge, Settings & Primary Export Pill */}
+      {/* Right: Update Pill, HW Accel Badge, Settings & Primary Export Pill */}
       <div className="flex items-center justify-end gap-2">
+        {updateStatus?.phase === 'ready-to-restart' && (
+          <button
+            type="button"
+            onClick={() => void restartAppToApplyUpdate()}
+            title="热更新已下载就绪，点击重启应用生效"
+            className="app-no-drag pressable flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+          >
+            <RotateCw className="h-3 w-3" />
+            <span>重启更新 v{updateStatus.availableVersion}</span>
+          </button>
+        )}
+        {updateStatus?.phase === 'available' && (
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            title="发现新版本热更新包，打开设置查看详情"
+            className="app-no-drag pressable flex items-center gap-1 rounded-full border border-[#EA580C]/30 bg-[#EA580C]/10 px-2.5 py-1 text-[11px] font-semibold text-[#C2410C] hover:bg-[#EA580C]/18 dark:text-[#FB923C]"
+          >
+            <ArrowUpCircle className="h-3 w-3" />
+            <span>新版本 v{updateStatus.availableVersion}</span>
+          </button>
+        )}
+        {updateStatus?.phase === 'shell-upgrade-required' && (
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            title="当前基础壳版本过低，请前往设置页下载完整安装包"
+            className="app-no-drag pressable flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/12 px-2.5 py-1 text-[11px] font-semibold text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+          >
+            <ArrowUpCircle className="h-3 w-3" />
+            <span>新版安装包 v{updateStatus.availableVersion}</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => setSettingsOpen(true)}

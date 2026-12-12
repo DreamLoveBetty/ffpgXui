@@ -44,8 +44,42 @@ const PLATFORM_CODES: Record<DownloadPlatform, string> = {
   youtube: 'YTB',
   x: 'X',
   bilibili: 'BILI',
-  xiaohongshu: 'XHS'
+  xiaohongshu: 'XHS',
+  douyin: 'DY',
+  tiktok: 'TT',
+  other: 'WEB'
 };
+
+const SITE_DOT_MATRIX_CODES: Record<string, string> = {
+  PornHub: 'PHUB',
+  XVideos: 'XVID',
+  XHamster: 'XHAM',
+  XNXX: 'XNXX',
+  SpankBang: 'SPBK',
+  RedTube: 'RTUB',
+  YouPorn: 'YPRN',
+  EPorner: 'EPRN',
+  MissAV: 'MSAV',
+  Instagram: 'INST',
+  Facebook: 'FB',
+  Reddit: 'RDDT',
+  Twitch: 'TWCH',
+  Vimeo: 'VIME',
+  Weibo: 'WEIB',
+  Niconico: 'NICO',
+  Dailymotion: 'DMOT'
+};
+
+function resolveTaskPlatformCode(task: DownloadTaskRecord): string {
+  if (task.platform !== 'other' || !task.siteName) {
+    return PLATFORM_CODES[task.platform];
+  }
+  if (SITE_DOT_MATRIX_CODES[task.siteName]) {
+    return SITE_DOT_MATRIX_CODES[task.siteName]!;
+  }
+  const clean = task.siteName.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 4);
+  return clean || 'WEB';
+}
 
 function resolveTargetCode(task: DownloadTaskRecord): string {
   if (task.audioOnly) {
@@ -85,13 +119,15 @@ export function DownloadTaskCard({
   onToggleStderr
 }: DownloadTaskCardProps) {
   const pInfo = PLATFORM_UI_MAP[task.platform];
+  const displayLabel =
+    task.platform === 'other' && task.siteName ? task.siteName : pInfo.shortLabel;
   const isActive =
     task.status === 'probing' ||
     task.status === 'queued' ||
     task.status === 'downloading' ||
     task.status === 'merging';
 
-  const platformCode = PLATFORM_CODES[task.platform];
+  const platformCode = resolveTaskPlatformCode(task);
   const targetCode = resolveTargetCode(task);
   const pct = Math.max(0, Math.min(100, Math.round(task.progress)));
   const [failedThumbUrl, setFailedThumbUrl] = useState<string | null>(null);
@@ -128,7 +164,7 @@ export function DownloadTaskCard({
     if (task.fileSizeBytes) {
       return `${targetCode} · ${formatBytes(task.fileSizeBytes)}`;
     }
-    return `${targetCode} · ${pInfo.shortLabel}`;
+    return `${targetCode} · ${displayLabel}`;
   })();
 
   const podMicroStatus = (() => {
@@ -155,7 +191,7 @@ export function DownloadTaskCard({
         };
       case 'completed':
         return {
-          text: `SAVED · ${pInfo.shortLabel.toUpperCase()}`,
+          text: `SAVED · ${displayLabel.toUpperCase()}`,
           className: 'text-emerald-600 dark:text-emerald-400'
         };
       case 'auth_required':
@@ -204,7 +240,7 @@ export function DownloadTaskCard({
                 }`}
               >
                 <Video className="h-4 w-4" style={{ color: pInfo.dotColor }} />
-                <span className="text-[9px] font-semibold leading-none">{pInfo.shortLabel}</span>
+                <span className="text-[9px] font-semibold leading-none">{displayLabel}</span>
               </div>
             )}
             {task.durationSec ? (
@@ -226,7 +262,7 @@ export function DownloadTaskCard({
               <span
                 className={`rounded-full border px-1.5 py-0.5 text-[9px] font-bold ${pInfo.badgeClass}`}
               >
-                {pInfo.shortLabel}
+                {displayLabel}
               </span>
               <span
                 className={`rounded-md px-1.5 py-0.5 text-[9px] font-medium ${
@@ -436,7 +472,7 @@ export function DownloadTaskCard({
             <div className="min-w-0 flex-1 space-y-0.5">
               <div className="flex items-center gap-1.5 font-semibold">
                 <Lock className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                <span>{task.error?.message ?? `该 ${pInfo.shortLabel} 内容需要登录后下载`}</span>
+                <span>{task.error?.message ?? `该 ${displayLabel} 内容需要登录后下载`}</span>
               </div>
               {task.error?.suggestion && (
                 <div className="text-[10px] opacity-85">{task.error.suggestion}</div>
@@ -444,21 +480,23 @@ export function DownloadTaskCard({
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                disabled={isLoggingThisPlatform}
-                onClick={() => onOpenLoginWindow(task.platform, task.id)}
-                className="pressable flex items-center gap-1 rounded-full bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
-              >
-                {isLoggingThisPlatform ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <KeyRound className="h-3 w-3" />
-                )}
-                <span>
-                  {isLoggingThisPlatform ? '等待登录...' : `登录 ${pInfo.shortLabel} 并重试`}
-                </span>
-              </button>
+              {pInfo.supportsLoginWindow && (
+                <button
+                  type="button"
+                  disabled={isLoggingThisPlatform}
+                  onClick={() => onOpenLoginWindow(task.platform, task.id)}
+                  className="pressable flex items-center gap-1 rounded-full bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+                >
+                  {isLoggingThisPlatform ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <KeyRound className="h-3 w-3" />
+                  )}
+                  <span>
+                    {isLoggingThisPlatform ? '等待登录...' : `登录 ${displayLabel} 并重试`}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onImportCookies(task.platform, task.id)}
@@ -467,6 +505,16 @@ export function DownloadTaskCard({
                 <Upload className="h-3 w-3" />
                 <span>导入 cookies.txt</span>
               </button>
+              {!pInfo.supportsLoginWindow && (
+                <button
+                  type="button"
+                  onClick={() => onRetry(task.id)}
+                  className="pressable flex items-center gap-1 rounded-full bg-amber-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-amber-700"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>重试</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

@@ -10,6 +10,7 @@ import type {
   DownloadStartRequest,
   DownloadTaskRecord,
   ErrorInfo,
+  HotUpdateStatus,
   HwAccelCapabilities,
   JobProgressEvent,
   JobSpec,
@@ -53,6 +54,12 @@ export const IpcChannels = {
   APP_GET_LEGAL_INFO: 'app:getLegalInfo',
   APP_OPEN_SETTINGS: 'app:openSettings',
   APP_SET_NATIVE_THEME: 'app:setNativeTheme',
+  APP_UPDATE_GET_STATUS: 'app:update:getStatus',
+  APP_UPDATE_CHECK: 'app:update:check',
+  APP_UPDATE_DOWNLOAD: 'app:update:download',
+  APP_UPDATE_RESTART: 'app:update:restart',
+  APP_UPDATE_OPEN_RELEASE: 'app:update:openRelease',
+  APP_UPDATE_STATUS: 'app:update:status',
 
   // Native file/directory dialogs
   DIALOG_OPEN_FILES: 'dialog:openFiles',
@@ -323,6 +330,14 @@ export interface WindowApi {
     logoutPlatform: (platform: DownloadPlatform) => Promise<IpcResult<PlatformAuthState>>;
     onProgress: (listener: (payload: DownloadProgressPayload) => void) => () => void;
     onAuthUpdated: (listener: (states: PlatformAuthState[]) => void) => () => void;
+  };
+  updater: {
+    getStatus: () => Promise<IpcResult<HotUpdateStatus>>;
+    check: () => Promise<IpcResult<HotUpdateStatus>>;
+    download: () => Promise<IpcResult<HotUpdateStatus>>;
+    restartToApply: () => Promise<IpcResult<void>>;
+    openReleasePage: (url?: string) => Promise<IpcResult<void>>;
+    onStatus: (listener: (status: HotUpdateStatus) => void) => () => void;
   };
 }
 

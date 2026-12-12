@@ -461,7 +461,14 @@ export interface CacheStats {
   fileCount: number;
 }
 
-export type DownloadPlatform = 'youtube' | 'x' | 'bilibili' | 'xiaohongshu';
+export type DownloadPlatform =
+  | 'youtube'
+  | 'x'
+  | 'bilibili'
+  | 'xiaohongshu'
+  | 'douyin'
+  | 'tiktok'
+  | 'other';
 
 export type DownloadPlatformFilter = 'all' | DownloadPlatform;
 
@@ -528,6 +535,7 @@ export interface DownloadProbeResult {
   inputUrl: string;
   normalizedUrl: string;
   platform: DownloadPlatform;
+  siteName?: string;
   extractorKey: string;
   title: string;
   author?: string;
@@ -545,6 +553,7 @@ export interface DownloadProbeResult {
 export interface DownloadTaskRecord {
   id: string;
   platform: DownloadPlatform;
+  siteName?: string;
   sourceUrl: string;
   normalizedUrl: string;
   title: string;
@@ -584,6 +593,7 @@ export interface DownloadStartRequest {
   outputRootDir?: string | null;
   subfolderByPlatform?: boolean;
   platformHint?: DownloadPlatform;
+  siteNameHint?: string;
 }
 
 export interface DownloadProgressPayload {
@@ -676,4 +686,43 @@ export interface SubtitleParseResponse {
   totalCount: number;
   firstCueStartSec: number | null;
   lastCueEndSec: number | null;
+}
+
+export type HotUpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'shell-upgrade-required'
+  | 'downloading'
+  | 'ready-to-restart'
+  | 'error';
+
+export interface HotUpdateManifest {
+  schemaVersion: 1;
+  version: string;
+  minShellVersion: string;
+  publishedAt: string;
+  bundleFile: string;
+  bundleUrl: string;
+  sha256: string;
+  sizeBytes: number;
+  releaseUrl: string;
+  notes?: string;
+}
+
+export interface HotUpdateStatus {
+  phase: HotUpdatePhase;
+  currentVersion: string;
+  shellVersion: string;
+  isHotLoaded: boolean;
+  availableVersion?: string;
+  minShellVersion?: string;
+  bundleSizeBytes?: number;
+  releaseNotes?: string;
+  releaseUrl?: string;
+  downloadProgress?: number;
+  checkedAt?: string;
+  lastRollbackNotice?: string;
+  error?: ErrorInfo;
 }

@@ -97,6 +97,14 @@ const api: WindowApi = {
       ipcRenderer.invoke(IpcChannels.DOWNLOAD_LOGOUT_PLATFORM, platform),
     onProgress: (listener) => subscribe(IpcChannels.DOWNLOAD_PROGRESS, listener),
     onAuthUpdated: (listener) => subscribe(IpcChannels.DOWNLOAD_AUTH_UPDATED, listener)
+  },
+  updater: {
+    getStatus: () => ipcRenderer.invoke(IpcChannels.APP_UPDATE_GET_STATUS),
+    check: () => ipcRenderer.invoke(IpcChannels.APP_UPDATE_CHECK),
+    download: () => ipcRenderer.invoke(IpcChannels.APP_UPDATE_DOWNLOAD),
+    restartToApply: () => ipcRenderer.invoke(IpcChannels.APP_UPDATE_RESTART),
+    openReleasePage: (url) => ipcRenderer.invoke(IpcChannels.APP_UPDATE_OPEN_RELEASE, url),
+    onStatus: (listener) => subscribe(IpcChannels.APP_UPDATE_STATUS, listener)
   }
 };
 
