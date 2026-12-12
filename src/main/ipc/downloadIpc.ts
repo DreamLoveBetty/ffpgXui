@@ -97,12 +97,19 @@ export function createDownloadIpcRegistrar(deps: DownloadIpcDeps): IpcRegistrar 
             settings.downloadProxyMode === 'custom' ? settings.downloadProxyUrl : null;
           const updatedStatus = await runtime.downloadBinaryResolver.updateYtDlp({
             channel: payload?.channel === 'nightly' ? 'nightly' : 'stable',
+            proxyMode: settings.downloadProxyMode,
             proxyUrl,
             ffmpegPath: ffmpegStatus.ffmpegPath,
-            customJsRuntimePath: settings.customJsRuntimePath
+            customJsRuntimePath: settings.customJsRuntimePath,
+            onProgress: (progress) => {
+              const win = context.getMainWindow();
+              if (win && !win.isDestroyed()) {
+                win.webContents.send(IpcChannels.DOWNLOAD_YTDLP_UPDATE_PROGRESS, progress);
+              }
+            }
           });
-          // Clear custom override so the freshly updated user-data binary takes effect
-          if (settings.customYtDlpPath) {
+          // Clear custom override only when a new user-updated binary was installed
+          if (!updatedStatus.alreadyUpToDate && settings.customYtDlpPath) {
             await runtime.updateSettings({ customYtDlpPath: null });
           }
           return okResult(updatedStatus);

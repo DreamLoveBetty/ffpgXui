@@ -23,7 +23,8 @@ import type {
   ThumbnailStripRequest,
   ThumbnailStripResult,
   WaveformRequest,
-  WaveformResult
+  WaveformResult,
+  YtDlpUpdateProgress
 } from './types';
 
 /**
@@ -114,6 +115,7 @@ export const IpcChannels = {
   DOWNLOAD_GET_ENGINE_STATUS: 'download:getEngineStatus',
   DOWNLOAD_VALIDATE_PATHS: 'download:validatePaths',
   DOWNLOAD_UPDATE_YTDLP: 'download:updateYtDlp',
+  DOWNLOAD_YTDLP_UPDATE_PROGRESS: 'download:ytDlpUpdateProgress',
   DOWNLOAD_PROBE_URL: 'download:probeUrl',
   DOWNLOAD_START: 'download:start',
   DOWNLOAD_LIST: 'download:list',
@@ -330,6 +332,7 @@ export interface WindowApi {
     logoutPlatform: (platform: DownloadPlatform) => Promise<IpcResult<PlatformAuthState>>;
     onProgress: (listener: (payload: DownloadProgressPayload) => void) => () => void;
     onAuthUpdated: (listener: (states: PlatformAuthState[]) => void) => () => void;
+    onYtDlpUpdateProgress: (listener: (progress: YtDlpUpdateProgress) => void) => () => void;
   };
   updater: {
     getStatus: () => Promise<IpcResult<HotUpdateStatus>>;

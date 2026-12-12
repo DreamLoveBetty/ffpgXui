@@ -510,7 +510,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   hwAccel: null,
   cacheStats: null,
   platformInfo: null,
-  appVersion: '0.1.2',
+  appVersion: '0.1.3',
   updateStatus: null,
   presets: FALLBACK_FORMAT_PRESETS,
   activeJob: null,
@@ -736,7 +736,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
 
     const [versionRes, platformRes, settingsRes, binaryRes, hwRes, cacheRes, presetsRes, updateRes] =
       await Promise.all([
-        api.app.getVersion().catch(() => '0.1.2'),
+        api.app.getVersion().catch(() => '0.1.3'),
         api.app.getPlatform().catch(() => ({ platform: 'darwin', arch: 'arm64' })),
         api.settings.get().catch(() => null),
         api.settings.getBinaryStatus().catch(() => null),

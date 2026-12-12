@@ -2,11 +2,11 @@
 
 面向大众与剪辑新手的跨平台（macOS / Windows）桌面视频后期处理工作台。基于 **Electron + React + TypeScript** 与内嵌全功能静态 **GPLv3 FFmpeg / ffprobe** 及 **yt-dlp + Deno** 构建，离线开箱即用、零命令行门槛。
 
-[![Release](https://img.shields.io/badge/Release-v0.1.2-EA580C?style=flat-square)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v0.1.3-EA580C?style=flat-square)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20(arm64%20%7C%20x64)%20%7C%20Windows%20(x64)-111827?style=flat-square)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--3.0--only-2563EB?style=flat-square)](LICENSE)
 
-> 安装包直达下载：[GitHub Releases (`v0.1.2`)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest)
+> 安装包直达下载：[GitHub Releases (`v0.1.3`)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest)
 
 <p align="center">
   <picture>
@@ -50,12 +50,12 @@
 
 `ffpgXui` 安装包已内嵌对应架构的静态 **FFmpeg / ffprobe** 与 **yt-dlp / Deno**（`resources/bin/<platform>-<arch>/`），安装后无需单独配置系统环境变量即可离线使用。
 
-可前往 [GitHub Releases (`v0.1.2`)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest) 直接下载对应平台安装包：
+可前往 [GitHub Releases (`v0.1.3`)](https://github.com/DreamLoveBetty/ffpgXui/releases/latest) 直接下载对应平台安装包：
 
-- **macOS Apple Silicon (M 系列)**：`ffpgXui-0.1.2-mac-arm64.dmg`
-- **macOS Intel (x64)**：`ffpgXui-0.1.2-mac-x64.dmg`
-- **Windows (64 位)**：`ffpgXui-0.1.2-win-x64-setup.exe`
-- **应用内免签名增量热更新包**：`ffpgXui-0.1.2-hotupdate.tar.gz` 与 `hotupdate-manifest.json`
+- **macOS Apple Silicon (M 系列)**：`ffpgXui-0.1.3-mac-arm64.dmg`
+- **macOS Intel (x64)**：`ffpgXui-0.1.3-mac-x64.dmg`
+- **Windows (64 位)**：`ffpgXui-0.1.3-win-x64-setup.exe`
+- **应用内免签名增量热更新包**：`ffpgXui-0.1.3-hotupdate.tar.gz` 与 `hotupdate-manifest.json`
 - **校验清单**：`SHA256SUMS.txt`
 
 ### macOS（`.dmg` 安装包）

@@ -96,7 +96,9 @@ const api: WindowApi = {
     logoutPlatform: (platform) =>
       ipcRenderer.invoke(IpcChannels.DOWNLOAD_LOGOUT_PLATFORM, platform),
     onProgress: (listener) => subscribe(IpcChannels.DOWNLOAD_PROGRESS, listener),
-    onAuthUpdated: (listener) => subscribe(IpcChannels.DOWNLOAD_AUTH_UPDATED, listener)
+    onAuthUpdated: (listener) => subscribe(IpcChannels.DOWNLOAD_AUTH_UPDATED, listener),
+    onYtDlpUpdateProgress: (listener) =>
+      subscribe(IpcChannels.DOWNLOAD_YTDLP_UPDATE_PROGRESS, listener)
   },
   updater: {
     getStatus: () => ipcRenderer.invoke(IpcChannels.APP_UPDATE_GET_STATUS),

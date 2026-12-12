@@ -8,7 +8,8 @@ import type {
   DownloadStartRequest,
   DownloadTaskRecord,
   ErrorInfo,
-  PlatformAuthState
+  PlatformAuthState,
+  YtDlpUpdateProgress
 } from '@shared/types';
 import { PLATFORM_UI_MAP, extractClientUrlsWithPlatform } from '@renderer/utils/downloadHelpers';
 import { useWorkspaceStore } from './useWorkspaceStore';
@@ -36,6 +37,7 @@ interface DownloadStoreState {
   isProbing: boolean;
   isStarting: boolean;
   isUpdatingYtDlp: boolean;
+  ytDlpUpdateProgress: YtDlpUpdateProgress | null;
   loggingInPlatform: DownloadPlatform | null;
   isAccountModalOpen: boolean;
 
@@ -78,6 +80,7 @@ interface DownloadStoreState {
 
 let progressUnsubscribe: (() => void) | null = null;
 let authUnsubscribe: (() => void) | null = null;
+let ytDlpUpdateProgressUnsubscribe: (() => void) | null = null;
 
 const DEFAULT_AUTH_STATES: PlatformAuthState[] = [
   { platform: 'youtube', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
@@ -116,6 +119,7 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   isProbing: false,
   isStarting: false,
   isUpdatingYtDlp: false,
+  ytDlpUpdateProgress: null,
   loggingInPlatform: null,
   isAccountModalOpen: false,
 
@@ -157,6 +161,16 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
     if (typeof api.onAuthUpdated === 'function') {
       authUnsubscribe = api.onAuthUpdated((states) => {
         set({ authStates: states });
+      });
+    }
+
+    if (ytDlpUpdateProgressUnsubscribe) {
+      ytDlpUpdateProgressUnsubscribe();
+      ytDlpUpdateProgressUnsubscribe = null;
+    }
+    if (typeof api.onYtDlpUpdateProgress === 'function') {
+      ytDlpUpdateProgressUnsubscribe = api.onYtDlpUpdateProgress((progress) => {
+        set({ ytDlpUpdateProgress: progress });
       });
     }
 
@@ -223,7 +237,14 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   updateYtDlp: async (channel = 'stable') => {
     const api = window.ffpgx?.download;
     if (!api) return false;
-    set({ isUpdatingYtDlp: true });
+    set({
+      isUpdatingYtDlp: true,
+      ytDlpUpdateProgress: {
+        phase: 'checking',
+        channel,
+        message: '正在检查官方最新版本...'
+      }
+    });
     try {
       const res = await api.updateYtDlp({ channel });
       if (!res.ok) {
@@ -235,14 +256,22 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
         return false;
       }
       set({ engineStatus: res.data });
-      useWorkspaceStore.getState().showToast({
-        type: 'success',
-        title: `yt-dlp 已更新至 ${res.data.ytDlpVersion ?? '最新版本'}`,
-        detail: '已保存至应用数据目录，无需重启即可生效'
-      });
+      if (res.data.alreadyUpToDate) {
+        useWorkspaceStore.getState().showToast({
+          type: 'info',
+          title: `yt-dlp 已是最新版本 (${res.data.ytDlpVersion ?? '最新'})`,
+          detail: 'SHA-256 校验一致，无需重复下载'
+        });
+      } else {
+        useWorkspaceStore.getState().showToast({
+          type: 'success',
+          title: `yt-dlp 已更新至 ${res.data.ytDlpVersion ?? '最新版本'}`,
+          detail: '已保存至应用数据目录，无需重启即可生效'
+        });
+      }
       return true;
     } finally {
-      set({ isUpdatingYtDlp: false });
+      set({ isUpdatingYtDlp: false, ytDlpUpdateProgress: null });
     }
   },
 

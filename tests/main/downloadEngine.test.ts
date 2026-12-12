@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,7 +32,7 @@ import {
   resolveSiteNameFromUrl,
   sanitizeSiteFolderName
 } from '@main/download/platformDetector';
-import { DEFAULT_APP_SETTINGS, type AppSettings } from '@shared/types';
+import { DEFAULT_APP_SETTINGS, type AppSettings, type YtDlpUpdateProgress } from '@shared/types';
 
 describe('Online Download Engine (platformDetector, errorTranslator, cookies, resolver, manager)', () => {
   const tempDirs: string[] = [];
@@ -962,6 +964,133 @@ process.exit(0);
     expect(reconciled.outputDir).toBe(join(downloadsRoot, 'PornHub'));
     expect(reconciled.outputPath).toBe(join(downloadsRoot, 'PornHub', 'mirror_ph.mp4'));
     await access(reconciled.outputPath!);
+  });
+
+  it('does not cache missing yt-dlp failure state and supports multi-range update + local SHA256 skip', async () => {
+    if (process.platform === 'win32') return;
+
+    const root = await makeTempDir();
+    const userDataDir = join(root, 'userData');
+    const appRootDir = join(root, 'appRoot');
+    const targetSub = `${process.platform}-${process.arch}`;
+    const bundledDir = join(appRootDir, 'resources', 'bin', targetSub);
+    const bundledYtPath = join(bundledDir, 'yt-dlp');
+
+    const resolver = new DownloadBinaryResolver({
+      userDataDir,
+      isPackaged: true,
+      resourcesPath: join(appRootDir, 'resources'),
+      appRootPath: appRootDir,
+      pathEnv: '',
+      extraPathDirs: []
+    });
+
+    // 1. Initial missing binary must NOT poison subsequent resolve({ forceRefresh: false })
+    const initialMissing = await resolver.resolve();
+    expect(initialMissing.resolved).toBe(false);
+
+    await mkdir(bundledDir, { recursive: true });
+    await writeFile(bundledYtPath, '#!/bin/sh\necho "2026.01.01"\n', 'utf8');
+    await chmod(bundledYtPath, 0o755);
+
+    const recovered = await resolver.resolve({ forceRefresh: false });
+    expect(recovered.resolved).toBe(true);
+    expect(recovered.ytDlpVersion).toBe('2026.01.01');
+
+    // 2. Build a >2.2 MB mock yt-dlp executable for multi-range 206 HTTP update test
+    const header = '#!/bin/sh\necho "2026.12.99"\n';
+    const padding = '#'.repeat(2_300_000);
+    const binaryPayload = Buffer.from(`${header}${padding}`, 'utf8');
+    const payloadSha = createHash('sha256').update(binaryPayload).digest('hex').toLowerCase();
+    const assetName = process.platform === 'darwin' ? 'yt-dlp_macos' : 'yt-dlp';
+    const checksumText = `${payloadSha}  ${assetName}\n`;
+
+    let binaryRequests = 0;
+    const rangeHeaders: string[] = [];
+
+    const server = createServer((req, res) => {
+      if (req.url === '/SHA2-256SUMS') {
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end(checksumText);
+        return;
+      }
+      if (req.url === `/${assetName}`) {
+        binaryRequests += 1;
+        const rangeHeader = req.headers.range;
+        if (typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
+          rangeHeaders.push(rangeHeader);
+          const [startRaw, endRaw] = rangeHeader.replace('bytes=', '').split('-');
+          const start = Number.parseInt(startRaw || '0', 10);
+          const end = endRaw ? Number.parseInt(endRaw, 10) : binaryPayload.length - 1;
+          const clampedEnd = Math.min(binaryPayload.length - 1, end);
+          const slice = binaryPayload.subarray(start, clampedEnd + 1);
+          res.writeHead(206, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Range': `bytes ${start}-${clampedEnd}/${binaryPayload.length}`,
+            'Content-Length': String(slice.length)
+          });
+          res.end(slice);
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(binaryPayload.length)
+        });
+        res.end(binaryPayload);
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not found');
+    });
+
+    await new Promise<void>((resolveListen) => {
+      server.listen(0, '127.0.0.1', () => resolveListen());
+    });
+
+    try {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      const baseUrlOverride = `http://127.0.0.1:${port}`;
+      const phases: YtDlpUpdateProgress['phase'][] = [];
+
+      const updated = await resolver.updateYtDlp({
+        channel: 'stable',
+        proxyMode: 'direct',
+        baseUrlOverride,
+        onProgress: (evt) => phases.push(evt.phase)
+      });
+
+      expect(updated.resolved).toBe(true);
+      expect(updated.ytDlpSource).toBe('user-updated');
+      expect(updated.ytDlpVersion).toBe('2026.12.99');
+      expect(updated.alreadyUpToDate).toBe(false);
+      // 1 probe request (bytes=0-0) + 6 parallel range chunks = 7 range requests
+      expect(rangeHeaders).toContain('bytes=0-0');
+      expect(rangeHeaders.length).toBeGreaterThanOrEqual(7);
+      expect(phases).toContain('checking');
+      expect(phases).toContain('downloading');
+      expect(phases).toContain('verifying');
+      expect(phases[phases.length - 1]).toBe('completed');
+
+      // 3. Running updateYtDlp again when local binary matches SHA-256 skips binary download completely
+      const countBeforeSecondRun = binaryRequests;
+      const secondPhases: YtDlpUpdateProgress['phase'][] = [];
+      const upToDate = await resolver.updateYtDlp({
+        channel: 'stable',
+        proxyMode: 'direct',
+        baseUrlOverride,
+        onProgress: (evt) => secondPhases.push(evt.phase)
+      });
+
+      expect(upToDate.alreadyUpToDate).toBe(true);
+      expect(upToDate.ytDlpVersion).toBe('2026.12.99');
+      expect(binaryRequests).toBe(countBeforeSecondRun);
+      expect(secondPhases).toEqual(['checking', 'up-to-date']);
+    } finally {
+      await new Promise<void>((resolveClose) => {
+        server.close(() => resolveClose());
+      });
+    }
   });
 });
 

@@ -59,6 +59,7 @@ export function SettingsModal() {
 
   const downloadEngineStatus = useDownloadStore((s) => s.engineStatus);
   const isUpdatingYtDlp = useDownloadStore((s) => s.isUpdatingYtDlp);
+  const ytDlpUpdateProgress = useDownloadStore((s) => s.ytDlpUpdateProgress);
   const validateDownloadPaths = useDownloadStore((s) => s.validateDownloadPaths);
   const updateYtDlp = useDownloadStore((s) => s.updateYtDlp);
   const refreshDownloadEngine = useDownloadStore((s) => s.refreshEngineStatus);
@@ -84,7 +85,8 @@ export function SettingsModal() {
     setYtDlpDraft(settings.customYtDlpPath ?? '');
     setJsRuntimeDraft(settings.customJsRuntimePath ?? '');
     setProxyUrlDraft(settings.downloadProxyUrl ?? '');
-    void refreshDownloadEngine(false);
+    const needsRetryProbe = !useDownloadStore.getState().engineStatus?.resolved;
+    void refreshDownloadEngine(needsRetryProbe);
     let cancelled = false;
     void window.ffpgx?.settings?.getCacheStats?.().then((res) => {
       if (!cancelled && res?.ok && res.data) {
@@ -381,6 +383,28 @@ export function SettingsModal() {
                 </button>
               </div>
             </div>
+
+            {isUpdatingYtDlp && ytDlpUpdateProgress && (
+              <div className="space-y-1.5 rounded-xl border border-line/[0.08] bg-surface/75 px-3 py-2 text-[11px]">
+                <div className="flex items-center justify-between gap-2 text-ink-3">
+                  <span className="truncate">{ytDlpUpdateProgress.message}</span>
+                  <span className="shrink-0 tabular-nums font-semibold text-ink">
+                    {ytDlpUpdateProgress.downloadedBytes !== undefined &&
+                    ytDlpUpdateProgress.totalBytes
+                      ? `${formatBytes(ytDlpUpdateProgress.downloadedBytes)} / ${formatBytes(ytDlpUpdateProgress.totalBytes)}`
+                      : ytDlpUpdateProgress.percent !== undefined
+                        ? `${ytDlpUpdateProgress.percent}%`
+                        : ''}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-line/10">
+                  <div
+                    className="h-full rounded-full bg-primary transition-all duration-150"
+                    style={{ width: `${Math.max(6, ytDlpUpdateProgress.percent ?? 12)}%` }}
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-2">
               <div className="rounded-xl border border-line/[0.07] bg-surface/75 p-2.5">

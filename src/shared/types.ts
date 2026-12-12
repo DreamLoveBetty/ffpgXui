@@ -508,7 +508,25 @@ export interface DownloadEngineStatus {
   jsRuntimeSource: DownloadBinarySource;
   ffmpegPath: string | null;
   ffmpegReady: boolean;
+  alreadyUpToDate?: boolean;
   error?: ErrorInfo;
+}
+
+export type YtDlpUpdatePhase =
+  | 'checking'
+  | 'up-to-date'
+  | 'downloading'
+  | 'verifying'
+  | 'completed'
+  | 'error';
+
+export interface YtDlpUpdateProgress {
+  phase: YtDlpUpdatePhase;
+  channel: 'stable' | 'nightly';
+  percent?: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  message: string;
 }
 
 export interface PlatformAuthState {

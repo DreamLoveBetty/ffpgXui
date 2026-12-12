@@ -1,17 +1,17 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants as fsConstants, createWriteStream, existsSync } from 'node:fs';
-import { access, chmod, mkdir, mkdtemp, readFile, rename, rm, stat } from 'node:fs/promises';
+import { constants as fsConstants, existsSync } from 'node:fs';
+import { access, chmod, mkdir, mkdtemp, open, readFile, rename, rm, stat, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import type {
   DownloadBinarySource,
   DownloadEngineStatus,
+  DownloadProxyMode,
   ErrorInfo,
-  JsRuntimeKind
+  JsRuntimeKind,
+  YtDlpUpdateProgress
 } from '../../shared/types';
 import { createErrorInfo } from '../ffmpeg/errorTranslator';
 
@@ -53,7 +53,7 @@ interface SingleJsRuntimeResolution {
   error?: ErrorInfo;
 }
 
-const DEFAULT_TIMEOUT_MS = 8000;
+const DEFAULT_TIMEOUT_MS = 20000;
 
 export function parseYtDlpVersion(output: string): string | null {
   const firstLine = output
@@ -349,8 +349,13 @@ export class DownloadBinaryResolver {
       ...(!ytRes.resolved && ytRes.error ? { error: ytRes.error } : {})
     };
 
-    this.cachedKey = cacheKey;
-    this.cachedStatus = status;
+    if (status.resolved) {
+      this.cachedKey = cacheKey;
+      this.cachedStatus = status;
+    } else {
+      this.cachedKey = null;
+      this.cachedStatus = null;
+    }
     return { ...status };
   }
 
@@ -390,17 +395,24 @@ export class DownloadBinaryResolver {
   }
 
   /**
-   * Downloads and SHA-256-verifies the latest official standalone yt-dlp release
-   * into `<userData>/bin/<platform>-<arch>/yt-dlp(.exe)` so packaged apps stay
-   * up-to-date without mutating read-only app bundles.
+   * Checks upstream SHA-256 sums before downloading; skips transfer if the active local
+   * binary already matches, and otherwise downloads with system-proxy-aware HTTP or
+   * 6-way concurrent Range transfers with live progress reporting.
    */
   async updateYtDlp(options: {
     channel?: 'stable' | 'nightly';
+    proxyMode?: DownloadProxyMode;
     proxyUrl?: string | null;
     ffmpegPath?: string | null;
     customJsRuntimePath?: string | null;
+    onProgress?: (progress: YtDlpUpdateProgress) => void;
+    baseUrlOverride?: string;
+    force?: boolean;
   } = {}): Promise<DownloadEngineStatus> {
     const channel = options.channel === 'nightly' ? 'nightly' : 'stable';
+    const proxyMode: DownloadProxyMode =
+      options.proxyMode ?? (options.proxyUrl?.trim() ? 'custom' : 'system');
+    const proxyUrl = proxyMode === 'custom' ? options.proxyUrl?.trim() || null : null;
     const repo = channel === 'nightly' ? 'yt-dlp/yt-dlp-nightly-builds' : 'yt-dlp/yt-dlp';
     const assetName =
       this.platform === 'win32'
@@ -408,13 +420,24 @@ export class DownloadBinaryResolver {
         : this.platform === 'darwin'
           ? 'yt-dlp_macos'
           : 'yt-dlp';
-    const baseUrl = `https://github.com/${repo}/releases/latest/download`;
+    const baseUrl =
+      options.baseUrlOverride?.replace(/\/+$/, '') ||
+      `https://github.com/${repo}/releases/latest/download`;
     const binaryUrl = `${baseUrl}/${assetName}`;
     const checksumUrl = `${baseUrl}/SHA2-256SUMS`;
+    const emit = (progress: YtDlpUpdateProgress): void => {
+      options.onProgress?.(progress);
+    };
 
     const stagingDir = await mkdtemp(join(tmpdir(), 'ffpgx-ytdlp-update-'));
     try {
-      const checksumText = await fetchTextWithOptionalProxy(checksumUrl, options.proxyUrl);
+      emit({
+        phase: 'checking',
+        channel,
+        message: '正在获取官方校验清单并比对本地版本...'
+      });
+
+      const checksumText = await fetchTextWithProxy(checksumUrl, proxyMode, proxyUrl, 20000);
       const expectedSha = parseSha256Line(checksumText, assetName);
       if (!expectedSha) {
         throw createErrorInfo(
@@ -424,8 +447,98 @@ export class DownloadBinaryResolver {
         );
       }
 
-      const stagedBin = join(stagingDir, this.getExecutableFileName('yt-dlp'));
-      await downloadFileWithOptionalProxy(binaryUrl, stagedBin, options.proxyUrl);
+      const binName = this.getExecutableFileName('yt-dlp');
+      const userUpdatedPath = join(this.getUserUpdatedDirectory(), binName);
+      const bundledPath = join(this.getBundledDirectory(), binName);
+
+      if (!options.force) {
+        if (existsSync(userUpdatedPath)) {
+          const userSha = await computeSha256(userUpdatedPath).catch(() => null);
+          if (userSha === expectedSha) {
+            const check = await probeYtDlpExecutable(userUpdatedPath, this.platform, this.execTimeoutMs);
+            if (check.valid) {
+              this.invalidateCache();
+              const resolved = await this.resolve({
+                customYtDlpPath: null,
+                customJsRuntimePath: options.customJsRuntimePath,
+                ffmpegPath: options.ffmpegPath,
+                forceRefresh: true
+              });
+              emit({
+                phase: 'up-to-date',
+                channel,
+                percent: 100,
+                message: `已是最新版本 (${resolved.ytDlpVersion ?? check.version ?? ''})`
+              });
+              return { ...resolved, alreadyUpToDate: true };
+            }
+          }
+        }
+
+        if (existsSync(bundledPath)) {
+          const bundledSha = await computeSha256(bundledPath).catch(() => null);
+          if (bundledSha === expectedSha) {
+            const check = await probeYtDlpExecutable(bundledPath, this.platform, this.execTimeoutMs);
+            if (check.valid) {
+              if (existsSync(userUpdatedPath)) {
+                await rm(userUpdatedPath, { force: true }).catch(() => undefined);
+              }
+              this.invalidateCache();
+              const resolved = await this.resolve({
+                customYtDlpPath: null,
+                customJsRuntimePath: options.customJsRuntimePath,
+                ffmpegPath: options.ffmpegPath,
+                forceRefresh: true
+              });
+              emit({
+                phase: 'up-to-date',
+                channel,
+                percent: 100,
+                message: `已是最新版本 (${resolved.ytDlpVersion ?? check.version ?? ''})`
+              });
+              return { ...resolved, alreadyUpToDate: true };
+            }
+          }
+        }
+      }
+
+      const stagedBin = join(stagingDir, binName);
+      emit({
+        phase: 'downloading',
+        channel,
+        percent: 0,
+        message: '发现新版本，正在并发下载 yt-dlp 内核...'
+      });
+
+      await downloadBinaryWithProgress(binaryUrl, stagedBin, {
+        proxyMode,
+        proxyUrl,
+        concurrency: 6,
+        onProgress: (downloadedBytes, totalBytes) => {
+          const percent =
+            totalBytes && totalBytes > 0
+              ? Math.min(99, Math.max(0, Math.round((downloadedBytes / totalBytes) * 100)))
+              : undefined;
+          emit({
+            phase: 'downloading',
+            channel,
+            ...(percent !== undefined ? { percent } : {}),
+            downloadedBytes,
+            ...(totalBytes ? { totalBytes } : {}),
+            message:
+              percent !== undefined
+                ? `正在下载 yt-dlp 内核 (${percent}%)`
+                : '正在下载 yt-dlp 内核...'
+          });
+        }
+      });
+
+      emit({
+        phase: 'verifying',
+        channel,
+        percent: 100,
+        message: '正在校验 SHA-256 并运行启动自检...'
+      });
 
       const actualSha = await computeSha256(stagedBin);
       if (actualSha !== expectedSha) {
@@ -441,7 +554,7 @@ export class DownloadBinaryResolver {
         await chmod(stagedBin, 0o755);
       }
 
-      const probe = await probeYtDlpExecutable(stagedBin, this.platform, 15000);
+      const probe = await probeYtDlpExecutable(stagedBin, this.platform, 25000);
       if (!probe.valid) {
         throw (
           probe.error ??
@@ -455,7 +568,7 @@ export class DownloadBinaryResolver {
 
       const destDir = this.getUserUpdatedDirectory();
       await mkdir(destDir, { recursive: true });
-      const destPath = join(destDir, this.getExecutableFileName('yt-dlp'));
+      const destPath = join(destDir, binName);
       const tmpDest = `${destPath}.new.${Date.now()}`;
       await rename(stagedBin, tmpDest).catch(async () => {
         // Cross-device rename fallback
@@ -472,12 +585,26 @@ export class DownloadBinaryResolver {
       }
 
       this.invalidateCache();
-      return this.resolve({
+      const finalStatus = await this.resolve({
         customYtDlpPath: null,
         customJsRuntimePath: options.customJsRuntimePath,
         ffmpegPath: options.ffmpegPath,
         forceRefresh: true
       });
+      emit({
+        phase: 'completed',
+        channel,
+        percent: 100,
+        message: `yt-dlp 已更新至 ${finalStatus.ytDlpVersion ?? probe.version ?? ''}`
+      });
+      return { ...finalStatus, alreadyUpToDate: false };
+    } catch (err) {
+      emit({
+        phase: 'error',
+        channel,
+        message: err instanceof Error ? err.message : '更新 yt-dlp 失败'
+      });
+      throw err;
     } finally {
       await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -704,67 +831,459 @@ async function computeSha256(filePath: string): Promise<string> {
   return hash.digest('hex').toLowerCase();
 }
 
-async function fetchTextWithOptionalProxy(
+type FetchLike = (targetUrl: string, init?: RequestInit) => Promise<Response>;
+
+async function resolveFetchFn(proxyMode: DownloadProxyMode): Promise<FetchLike> {
+  if (proxyMode === 'system' && Boolean(process.versions.electron)) {
+    try {
+      const electron = await import('electron');
+      if (electron.net && typeof electron.net.fetch === 'function') {
+        const netFetch = electron.net.fetch.bind(electron.net);
+        return (targetUrl, init) => netFetch(targetUrl, init);
+      }
+    } catch {
+      // Fallback to globalThis.fetch outside Electron
+    }
+  }
+  return (targetUrl, init) => globalThis.fetch(targetUrl, init);
+}
+
+async function fetchTextWithProxy(
   url: string,
-  proxyUrl?: string | null
+  proxyMode: DownloadProxyMode,
+  proxyUrl?: string | null,
+  timeoutMs = 20000
 ): Promise<string> {
-  const curlCmd = process.platform === 'win32' ? 'curl.exe' : 'curl';
-  const proxyArgs = proxyUrl ? ['--proxy', proxyUrl] : [];
-  try {
+  if (proxyMode === 'custom' && proxyUrl?.trim()) {
+    const curlCmd = process.platform === 'win32' ? 'curl.exe' : 'curl';
     const { stdout } = await execFileAsync(
       curlCmd,
-      ['-fsSL', '--connect-timeout', '20', '--max-time', '60', '--retry', '2', ...proxyArgs, url],
-      { timeout: 70000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }
+      [
+        '--http1.1',
+        '-fsSL',
+        '--connect-timeout',
+        '15',
+        '--max-time',
+        String(Math.max(5, Math.ceil(timeoutMs / 1000))),
+        '--retry',
+        '2',
+        '--proxy',
+        proxyUrl.trim(),
+        '--',
+        url
+      ],
+      { timeout: timeoutMs + 5000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }
     );
     return stdout;
-  } catch (err) {
-    if (proxyUrl) {
-      throw err;
+  }
+
+  const fetchFn = await resolveFetchFn(proxyMode);
+  const res = await fetchFn(url, {
+    redirect: 'follow',
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} ${res.statusText} while fetching ${url}`);
+  }
+  return res.text();
+}
+
+function parseContentRangeTotal(headerValue: string | null): number | null {
+  if (!headerValue) return null;
+  const match = headerValue.trim().match(/bytes\s+\d+-\d+\/(\d+)/i);
+  if (!match?.[1]) return null;
+  const total = Number.parseInt(match[1], 10);
+  return Number.isFinite(total) && total > 0 ? total : null;
+}
+
+async function probeRangeSupport(
+  url: string,
+  proxyMode: DownloadProxyMode,
+  proxyUrl: string | null
+): Promise<{ supported: boolean; totalBytes: number | null; finalUrl: string }> {
+  if (proxyMode === 'custom' && proxyUrl) {
+    const curlCmd = process.platform === 'win32' ? 'curl.exe' : 'curl';
+    const nullDev = process.platform === 'win32' ? 'NUL' : '/dev/null';
+    try {
+      const { stdout } = await execFileAsync(
+        curlCmd,
+        [
+          '--http1.1',
+          '-fsSL',
+          '--connect-timeout',
+          '15',
+          '--max-time',
+          '20',
+          '--proxy',
+          proxyUrl,
+          '-r',
+          '0-0',
+          '-D',
+          '-',
+          '-o',
+          nullDev,
+          '--',
+          url
+        ],
+        { timeout: 25000, windowsHide: true, maxBuffer: 512 * 1024 }
+      );
+      const matches = Array.from(stdout.matchAll(/^content-range:\s*bytes\s+0-0\/(\d+)/gim));
+      const last = matches[matches.length - 1];
+      const total = last?.[1] ? Number.parseInt(last[1], 10) : null;
+      return {
+        supported: Boolean(total && total > 0),
+        totalBytes: total && total > 0 ? total : null,
+        finalUrl: url
+      };
+    } catch {
+      return { supported: false, totalBytes: null, finalUrl: url };
     }
-    const res = await fetch(url, { redirect: 'follow' });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} ${res.statusText} while fetching ${url}`);
+  }
+
+  try {
+    const fetchFn = await resolveFetchFn(proxyMode);
+    const res = await fetchFn(url, {
+      redirect: 'follow',
+      headers: { Range: 'bytes=0-0' },
+      signal: AbortSignal.timeout(20000)
+    });
+    const totalFromRange = parseContentRangeTotal(res.headers.get('content-range'));
+    const totalFromLength = Number.parseInt(res.headers.get('content-length') ?? '', 10);
+    await res.body?.cancel().catch(() => undefined);
+
+    if (res.status === 206 && totalFromRange) {
+      return {
+        supported: true,
+        totalBytes: totalFromRange,
+        finalUrl: res.url || url
+      };
     }
-    return res.text();
+    return {
+      supported: false,
+      totalBytes: Number.isFinite(totalFromLength) && totalFromLength > 0 ? totalFromLength : null,
+      finalUrl: res.url || url
+    };
+  } catch {
+    return { supported: false, totalBytes: null, finalUrl: url };
   }
 }
 
-async function downloadFileWithOptionalProxy(
+async function downloadRangeChunk(options: {
+  url: string;
+  start: number;
+  end: number;
+  fh: FileHandle;
+  proxyMode: DownloadProxyMode;
+  proxyUrl: string | null;
+  onBytes: (delta: number) => void;
+}): Promise<void> {
+  if (options.proxyMode === 'custom' && options.proxyUrl) {
+    const curlCmd = process.platform === 'win32' ? 'curl.exe' : 'curl';
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      const child = spawn(
+        curlCmd,
+        [
+          '--http1.1',
+          '-fL',
+          '--silent',
+          '--show-error',
+          '--connect-timeout',
+          '20',
+          '--speed-time',
+          '30',
+          '--speed-limit',
+          '1024',
+          '--max-time',
+          '180',
+          '--proxy',
+          options.proxyUrl!,
+          '-r',
+          `${options.start}-${options.end}`,
+          '--',
+          options.url
+        ],
+        { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+
+      let writeOffset = options.start;
+      let writeChain = Promise.resolve();
+      const stderrChunks: Buffer[] = [];
+      let failed = false;
+
+      const fail = (err: Error): void => {
+        if (failed) return;
+        failed = true;
+        child.kill();
+        rejectPromise(err);
+      };
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const offset = writeOffset;
+        writeOffset += buf.length;
+        options.onBytes(buf.length);
+        writeChain = writeChain.then(async () => {
+          await options.fh.write(buf, 0, buf.length, offset);
+        });
+        writeChain.catch(fail);
+      });
+
+      child.stderr?.on('data', (chunk: Buffer) => {
+        stderrChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      });
+
+      child.once('error', (err) => fail(err));
+      child.once('close', (code) => {
+        if (failed) return;
+        void writeChain
+          .then(() => {
+            const written = writeOffset - options.start;
+            const expected = options.end - options.start + 1;
+            if (code !== 0 || written !== expected) {
+              const stderrMsg = Buffer.concat(stderrChunks).toString('utf8').trim();
+              rejectPromise(
+                new Error(
+                  stderrMsg || `Range download failed (${options.start}-${options.end}, exit=${code})`
+                )
+              );
+              return;
+            }
+            resolvePromise();
+          })
+          .catch(rejectPromise);
+      });
+    });
+    return;
+  }
+
+  const fetchFn = await resolveFetchFn(options.proxyMode);
+  const res = await fetchFn(options.url, {
+    redirect: 'follow',
+    headers: { Range: `bytes=${options.start}-${options.end}` },
+    signal: AbortSignal.timeout(180000)
+  });
+  if (res.status !== 206 || !res.body) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(`HTTP ${res.status} while downloading range ${options.start}-${options.end}`);
+  }
+
+  const reader = res.body.getReader();
+  let writeOffset = options.start;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const chunk = Buffer.from(value);
+    await options.fh.write(chunk, 0, chunk.length, writeOffset);
+    writeOffset += chunk.length;
+    options.onBytes(chunk.length);
+  }
+  const expected = options.end - options.start + 1;
+  if (writeOffset - options.start !== expected) {
+    throw new Error(`Incomplete range chunk ${options.start}-${options.end}`);
+  }
+}
+
+async function downloadSingleStream(
   url: string,
   destPath: string,
-  proxyUrl?: string | null
+  proxyMode: DownloadProxyMode,
+  proxyUrl: string | null,
+  knownTotalBytes: number | null,
+  onProgress: (downloadedBytes: number, totalBytes?: number) => void
 ): Promise<void> {
-  const curlCmd = process.platform === 'win32' ? 'curl.exe' : 'curl';
-  const proxyArgs = proxyUrl ? ['--proxy', proxyUrl] : [];
-  try {
-    await execFileAsync(
-      curlCmd,
-      [
-        '-fL',
-        '--silent',
-        '--show-error',
-        '--connect-timeout',
-        '20',
-        '--max-time',
-        '300',
-        '--retry',
-        '2',
-        ...proxyArgs,
-        '-o',
-        destPath,
-        url
-      ],
-      { timeout: 310000, windowsHide: true }
-    );
+  if (proxyMode === 'custom' && proxyUrl) {
+    const curlCmd = process.platform === 'win32' ? 'curl.exe' : 'curl';
+    const fh = await open(destPath, 'w');
+    let downloaded = 0;
+    try {
+      await new Promise<void>((resolvePromise, rejectPromise) => {
+        const child = spawn(
+          curlCmd,
+          [
+            '--http1.1',
+            '-fL',
+            '--silent',
+            '--show-error',
+            '--connect-timeout',
+            '20',
+            '--speed-time',
+            '30',
+            '--speed-limit',
+            '1024',
+            '--max-time',
+            '180',
+            '--proxy',
+            proxyUrl,
+            '--',
+            url
+          ],
+          { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+        );
+        let writeOffset = 0;
+        let writeChain = Promise.resolve();
+        const stderrChunks: Buffer[] = [];
+        let failed = false;
+
+        const fail = (err: Error): void => {
+          if (failed) return;
+          failed = true;
+          child.kill();
+          rejectPromise(err);
+        };
+
+        child.stdout?.on('data', (chunk: Buffer) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          const offset = writeOffset;
+          writeOffset += buf.length;
+          downloaded += buf.length;
+          onProgress(downloaded, knownTotalBytes ?? undefined);
+          writeChain = writeChain.then(async () => {
+            await fh.write(buf, 0, buf.length, offset);
+          });
+          writeChain.catch(fail);
+        });
+
+        child.stderr?.on('data', (chunk: Buffer) => {
+          stderrChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        });
+
+        child.once('error', (err) => fail(err));
+        child.once('close', (code) => {
+          if (failed) return;
+          void writeChain
+            .then(() => {
+              if (code !== 0 || downloaded === 0) {
+                const stderrMsg = Buffer.concat(stderrChunks).toString('utf8').trim();
+                rejectPromise(new Error(stderrMsg || `curl exited with code ${code}`));
+                return;
+              }
+              resolvePromise();
+            })
+            .catch(rejectPromise);
+        });
+      });
+    } finally {
+      await fh.close().catch(() => undefined);
+    }
     return;
-  } catch (err) {
-    if (proxyUrl) {
-      throw err;
-    }
-    const res = await fetch(url, { redirect: 'follow' });
-    if (!res.ok || !res.body) {
-      throw new Error(`HTTP ${res.status} ${res.statusText} while downloading ${url}`);
-    }
-    await pipeline(Readable.fromWeb(res.body as never), createWriteStream(destPath));
   }
+
+  const fetchFn = await resolveFetchFn(proxyMode);
+  const res = await fetchFn(url, {
+    redirect: 'follow',
+    signal: AbortSignal.timeout(180000)
+  });
+  if (!res.ok || !res.body) {
+    throw new Error(`HTTP ${res.status} ${res.statusText} while downloading ${url}`);
+  }
+  const lenRaw = res.headers.get('content-length');
+  const headerTotal = lenRaw ? Number.parseInt(lenRaw, 10) : 0;
+  const totalBytes =
+    Number.isFinite(headerTotal) && headerTotal > 0 ? headerTotal : knownTotalBytes ?? undefined;
+
+  const fh = await open(destPath, 'w');
+  let downloaded = 0;
+  let offset = 0;
+  try {
+    const reader = res.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = Buffer.from(value);
+      await fh.write(chunk, 0, chunk.length, offset);
+      offset += chunk.length;
+      downloaded += chunk.length;
+      onProgress(downloaded, totalBytes);
+    }
+  } finally {
+    await fh.close().catch(() => undefined);
+  }
+}
+
+async function downloadBinaryWithProgress(
+  url: string,
+  destPath: string,
+  options: {
+    proxyMode: DownloadProxyMode;
+    proxyUrl: string | null;
+    concurrency: number;
+    onProgress: (downloadedBytes: number, totalBytes?: number) => void;
+  }
+): Promise<void> {
+  const probe = await probeRangeSupport(url, options.proxyMode, options.proxyUrl);
+  const minParallelBytes = 2 * 1024 * 1024;
+
+  let lastEmitMs = 0;
+  const throttledProgress = (downloaded: number, total?: number): void => {
+    const now = Date.now();
+    if (now - lastEmitMs >= 150 || (total && downloaded >= total)) {
+      lastEmitMs = now;
+      options.onProgress(downloaded, total);
+    }
+  };
+
+  if (probe.supported && probe.totalBytes && probe.totalBytes >= minParallelBytes) {
+    const totalBytes = probe.totalBytes;
+    const workers = Math.max(1, Math.min(options.concurrency, 6));
+    const chunkSize = Math.ceil(totalBytes / workers);
+    const ranges: Array<{ start: number; end: number }> = [];
+    for (let start = 0; start < totalBytes; start += chunkSize) {
+      ranges.push({
+        start,
+        end: Math.min(totalBytes - 1, start + chunkSize - 1)
+      });
+    }
+
+    const chunkProgress = new Array<number>(ranges.length).fill(0);
+    const fh = await open(destPath, 'w');
+    try {
+      await fh.truncate(totalBytes);
+      await Promise.all(
+        ranges.map(async (range, idx) => {
+          const expectedLen = range.end - range.start + 1;
+          let lastErr: unknown = null;
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            chunkProgress[idx] = 0;
+            try {
+              await downloadRangeChunk({
+                url: probe.finalUrl,
+                start: range.start,
+                end: range.end,
+                fh,
+                proxyMode: options.proxyMode,
+                proxyUrl: options.proxyUrl,
+                onBytes: (delta) => {
+                  chunkProgress[idx] = Math.min(expectedLen, (chunkProgress[idx] ?? 0) + delta);
+                  const totalDone = chunkProgress.reduce((sum, n) => sum + n, 0);
+                  throttledProgress(totalDone, totalBytes);
+                }
+              });
+              return;
+            } catch (err) {
+              lastErr = err;
+            }
+          }
+          throw lastErr;
+        })
+      );
+    } finally {
+      await fh.close().catch(() => undefined);
+    }
+
+    const st = await stat(destPath);
+    if (st.size !== totalBytes) {
+      throw new Error(`Downloaded size mismatch: expected=${totalBytes}, actual=${st.size}`);
+    }
+    options.onProgress(totalBytes, totalBytes);
+    return;
+  }
+
+  await downloadSingleStream(
+    probe.finalUrl,
+    destPath,
+    options.proxyMode,
+    options.proxyUrl,
+    probe.totalBytes,
+    throttledProgress
+  );
 }

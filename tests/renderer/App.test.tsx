@@ -603,7 +603,8 @@ function createMockWindowApi(mediaList: MediaInfo[]) {
         return () => {
           downloadAuthListener = null;
         };
-      })
+      }),
+      onYtDlpUpdateProgress: vi.fn().mockImplementation(() => () => {})
     },
     updater: {
       getStatus: vi.fn().mockResolvedValue({
@@ -711,6 +712,7 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
       isProbing: false,
       isStarting: false,
       isUpdatingYtDlp: false,
+      ytDlpUpdateProgress: null,
       loggingInPlatform: null,
       isAccountModalOpen: false
     });

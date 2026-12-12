@@ -82,6 +82,7 @@ async function defaultFetchBytes(url: string, options: FetchUpdateBytesOptions):
     const { stdout } = await execFileAsync(
       curlCmd,
       [
+        '--http1.1',
         '-fsSL',
         '--max-filesize',
         String(options.maxBytes),
