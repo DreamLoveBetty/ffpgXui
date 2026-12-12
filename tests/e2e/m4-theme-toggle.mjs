@@ -88,7 +88,7 @@ async function run() {
     const initialTheme = await page.evaluate(() => document.documentElement.dataset.theme);
     assert.equal(initialTheme, 'light', `Expected default theme light, got ${initialTheme}`);
 
-    // 2. Assert radiogroup "外观模式" inside LeftIconRail between "批量处理" and "V1"
+    // 2. Assert radiogroup "外观模式" inside LeftIconRail between "批量处理" and full version badge
     const nav = page.locator('nav[aria-label="主功能导航"]');
     const radiogroup = nav.getByRole('radiogroup', { name: '外观模式' });
     await radiogroup.waitFor({ state: 'visible', timeout: 5000 });
@@ -99,11 +99,15 @@ async function run() {
 
     const batchBtnBox = await nav.getByRole('button', { name: '批量处理' }).boundingBox();
     const toggleBox = await radiogroup.boundingBox();
-    const v1Box = await nav.getByText('V1', { exact: true }).boundingBox();
-    assert.ok(batchBtnBox && toggleBox && v1Box, 'Missing boundingBox inside LeftIconRail');
+    const versionBadge = nav.getByTestId('sidebar-app-version');
+    await versionBadge.waitFor({ state: 'visible', timeout: 5000 });
+    const versionText = (await versionBadge.textContent())?.trim() ?? '';
+    assert.match(versionText, /^v\d+\.\d+\.\d+/, `Expected full semver badge, got ${versionText}`);
+    const versionBox = await versionBadge.boundingBox();
+    assert.ok(batchBtnBox && toggleBox && versionBox, 'Missing boundingBox inside LeftIconRail');
     assert.ok(
-      toggleBox.y > batchBtnBox.y && toggleBox.y + toggleBox.height <= v1Box.y + 1,
-      `ThemeToggle (${JSON.stringify(toggleBox)}) must sit below 批量处理 (${JSON.stringify(batchBtnBox)}) and above V1 (${JSON.stringify(v1Box)})`
+      toggleBox.y > batchBtnBox.y && toggleBox.y + toggleBox.height <= versionBox.y + 1,
+      `ThemeToggle (${JSON.stringify(toggleBox)}) must sit below 批量处理 (${JSON.stringify(batchBtnBox)}) and above version badge (${JSON.stringify(versionBox)})`
     );
 
     // 3. Import sample_1080p.mp4 + bgm.mp3 in Light Mode & verify 0.5s timeline ruler ticks

@@ -57,6 +57,9 @@ export function LeftIconRail() {
   const activeModule = useWorkspaceStore((s) => s.activeModule);
   const lastBatchMode = useWorkspaceStore((s) => s.lastBatchMode);
   const setActiveModule = useWorkspaceStore((s) => s.setActiveModule);
+  const appVersion = useWorkspaceStore((s) => s.appVersion);
+  const normalizedVersion = appVersion.trim().replace(/^v/i, '') || '0.0.0';
+  const versionLabel = `v${normalizedVersion}`;
   const activeDownloadCount = useDownloadStore(
     (s) =>
       s.tasks.filter(
@@ -202,9 +205,15 @@ export function LeftIconRail() {
         </button>
       </div>
 
-      <div className="flex flex-col items-center gap-2">
+      <div className="flex w-full flex-col items-center gap-2">
         <ThemeToggle />
-        <div className="px-1 text-center text-[10px] text-ink-muted">V1</div>
+        <div
+          data-testid="sidebar-app-version"
+          title={`ffpgXui ${versionLabel}`}
+          className="max-w-full truncate px-1 text-center text-[10px] tabular-nums text-ink-muted"
+        >
+          {versionLabel}
+        </div>
       </div>
     </nav>
   );

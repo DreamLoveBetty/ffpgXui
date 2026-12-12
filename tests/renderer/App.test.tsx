@@ -2488,4 +2488,22 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
       expect(api.updater.restartToApply).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('renders the full appVersion dynamically in LeftIconRail instead of static V1', async () => {
+    const { api } = createMockWindowApi([]);
+    api.app.getVersion = vi.fn().mockResolvedValue('0.1.4');
+    window.ffpgx = api;
+
+    render(<App />);
+
+    const nav = screen.getByRole('navigation', { name: '主功能导航' });
+    await waitFor(() => {
+      expect(within(nav).getByTestId('sidebar-app-version')).toHaveTextContent('v0.1.4');
+    });
+    expect(within(nav).getByTestId('sidebar-app-version')).toHaveAttribute(
+      'title',
+      'ffpgXui v0.1.4'
+    );
+    expect(within(nav).queryByText('V1')).not.toBeInTheDocument();
+  });
 });
