@@ -2040,6 +2040,83 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
     });
   });
 
+  it('sets referrerPolicy="no-referrer" on DownloadTaskCard thumbnails, falls back on error, and recovers when local stream URL arrives', async () => {
+    const { api, emitDownloadProgress } = createMockWindowApi([]);
+    window.ffpgx = api;
+
+    render(<App />);
+
+    const nav = screen.getByRole('navigation', { name: '主功能导航' });
+    fireEvent.click(within(nav).getByRole('button', { name: '在线下载' }));
+
+    act(() => {
+      emitDownloadProgress({
+        tasks: [
+          {
+            id: 'dl_xhs_broken',
+            platform: 'xiaohongshu',
+            sourceUrl: 'https://www.xiaohongshu.com/discovery/item/demo',
+            normalizedUrl: 'https://www.xiaohongshu.com/discovery/item/demo',
+            title: '小红书过期封面测试',
+            qualityPreset: 'best',
+            audioOnly: false,
+            downloadSubtitles: false,
+            thumbnailUrl: 'http://sns-webpic-qc.xhscdn.com/expired/thumb.jpg',
+            outputDir: '/tmp/Downloads/ffpgXui/Xiaohongshu',
+            status: 'completed',
+            progress: 100,
+            usedAuth: false,
+            createdAt: '2026-12-10T12:00:00Z',
+            updatedAt: '2026-12-10T12:01:00Z'
+          }
+        ]
+      });
+    });
+
+    const card = screen
+      .getByRole('heading', { name: '小红书过期封面测试' })
+      .closest('article')!;
+    const img = within(card).getByAltText('小红书过期封面测试');
+    expect(img).toHaveAttribute('referrerPolicy', 'no-referrer');
+
+    // Simulate expired remote CDN 403 -> hides broken <img> and displays fallback platform label
+    fireEvent.error(img);
+    expect(within(card).queryByAltText('小红书过期封面测试')).not.toBeInTheDocument();
+    expect(within(card).getAllByText('小红书')).toHaveLength(2);
+
+    // When backend self-heal finishes and emits local RangeMediaServer URL, card recovers <img>
+    act(() => {
+      emitDownloadProgress({
+        tasks: [
+          {
+            id: 'dl_xhs_broken',
+            platform: 'xiaohongshu',
+            sourceUrl: 'https://www.xiaohongshu.com/discovery/item/demo',
+            normalizedUrl: 'https://www.xiaohongshu.com/discovery/item/demo',
+            title: '小红书过期封面测试',
+            qualityPreset: 'best',
+            audioOnly: false,
+            downloadSubtitles: false,
+            thumbnailPath: '/tmp/cache/thumbnails/downloads/task_dl_xhs_broken_frame.jpg',
+            thumbnailUrl: 'http://127.0.0.1:45678/stream/recovered?token=demo',
+            outputDir: '/tmp/Downloads/ffpgXui/Xiaohongshu',
+            status: 'completed',
+            progress: 100,
+            usedAuth: false,
+            createdAt: '2026-12-10T12:00:00Z',
+            updatedAt: '2026-12-10T12:02:00Z'
+          }
+        ]
+      });
+    });
+
+    const recoveredImg = within(card).getByAltText('小红书过期封面测试');
+    expect(recoveredImg).toHaveAttribute(
+      'src',
+      'http://127.0.0.1:45678/stream/recovered?token=demo'
+    );
+  });
+
   it('renders 0.5-second precision timeline ruler ticks at default zoom', async () => {
     const { api } = createMockWindowApi([]);
     window.ffpgx = api;

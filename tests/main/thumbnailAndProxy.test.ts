@@ -125,6 +125,20 @@ describe('ThumbnailService & ProxyService (E-001 integration)', () => {
     });
     expect(mp3Wave.peaks).toHaveLength(80);
     expect(Math.max(...mp3Wave.peaks)).toBeGreaterThan(0.1);
+
+    // 3. Direct cover extraction to caller-specified file path (JPEG FF D8 FF)
+    const customCoverOut = join(thumbnailService.getCacheDir(), 'downloads', 'direct_cover.jpg');
+    const extractedCoverPath = await thumbnailService.extractCoverToFile(
+      bins.ffmpegPath,
+      videoPath,
+      customCoverOut,
+      4
+    );
+    expect(extractedCoverPath).toBe(customCoverOut);
+    const customCoverBytes = await readFile(customCoverOut);
+    expect(customCoverBytes[0]).toBe(0xff);
+    expect(customCoverBytes[1]).toBe(0xd8);
+    expect(customCoverBytes[2]).toBe(0xff);
   });
 
   it('transcodes MKV/HEVC fixture into Chromium-native 720p H.264/AAC MP4 proxy and streams via Range', async () => {

@@ -556,6 +556,7 @@ export interface DownloadTaskRecord {
   audioOnly: boolean;
   downloadSubtitles: boolean;
   thumbnailUrl?: string;
+  thumbnailPath?: string;
   outputDir: string;
   outputPath?: string;
   fileSizeBytes?: number;

@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
-import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import type {
   MediaInfo,
@@ -124,6 +125,60 @@ export class ThumbnailService {
       return await task;
     } finally {
       this.inFlightCovers.delete(dedupKey);
+    }
+  }
+
+  /**
+   * Extracts or reuses a durable JPEG cover frame at a caller-specified local path.
+   */
+  async extractCoverToFile(
+    ffmpegPath: string | null,
+    videoFilePath: string,
+    outputPath: string,
+    durationSec?: number
+  ): Promise<string | undefined> {
+    if (!ffmpegPath || !videoFilePath || !existsSync(videoFilePath)) {
+      return undefined;
+    }
+
+    const existingPromise = this.inFlightCovers.get(outputPath);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    const task = (async () => {
+      try {
+        await access(outputPath);
+        await touchCacheFile(outputPath);
+        return outputPath;
+      } catch {
+        // Cache miss -> extract below
+      }
+
+      await mkdir(dirname(outputPath), { recursive: true });
+      const seekSec =
+        durationSec && Number.isFinite(durationSec) && durationSec > 0
+          ? Math.min(Math.max(durationSec * 0.15, 0), Math.max(0, durationSec - 0.1))
+          : 1.0;
+
+      try {
+        await this.extractSingleFrame(ffmpegPath, videoFilePath, outputPath, seekSec, 320, 180);
+        return outputPath;
+      } catch {
+        try {
+          await this.extractSingleFrame(ffmpegPath, videoFilePath, outputPath, 0, 320, 180);
+          return outputPath;
+        } catch {
+          return undefined;
+        }
+      }
+    })();
+
+    this.inFlightCovers.set(outputPath, task);
+    try {
+      return await task;
+    } finally {
+      this.inFlightCovers.delete(outputPath);
     }
   }
 
@@ -395,7 +450,7 @@ export class ThumbnailService {
     width: number,
     height: number
   ): Promise<void> {
-    const tmpPath = `${outputPath}.tmp.${process.pid}.jpg`;
+    const tmpPath = `${outputPath}.tmp.${process.pid}.${Date.now()}.jpg`;
     const args: string[] = ['-y', '-v', 'error', '-threads', '1'];
     if (timestampSec > 0) {
       args.push('-ss', timestampSec.toFixed(3));

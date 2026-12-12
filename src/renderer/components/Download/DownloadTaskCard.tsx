@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   AlertCircle,
   ArrowDownToLine,
@@ -93,6 +94,8 @@ export function DownloadTaskCard({
   const platformCode = PLATFORM_CODES[task.platform];
   const targetCode = resolveTargetCode(task);
   const pct = Math.max(0, Math.min(100, Math.round(task.progress)));
+  const [failedThumbUrl, setFailedThumbUrl] = useState<string | null>(null);
+  const showThumbnail = Boolean(task.thumbnailUrl && failedThumbUrl !== task.thumbnailUrl);
 
   const podHeading = (() => {
     switch (task.status) {
@@ -185,10 +188,12 @@ export function DownloadTaskCard({
         <div className="flex min-w-0 flex-1 items-start gap-3">
           {/* Compact Cover Thumbnail */}
           <div className="relative h-[58px] w-[92px] shrink-0 overflow-hidden rounded-[12px] border border-line/[0.08] bg-fill/80">
-            {task.thumbnailUrl ? (
+            {showThumbnail ? (
               <img
                 src={task.thumbnailUrl}
                 alt={task.title}
+                referrerPolicy="no-referrer"
+                onError={() => setFailedThumbUrl(task.thumbnailUrl ?? null)}
                 className="h-full w-full object-cover"
                 draggable={false}
               />

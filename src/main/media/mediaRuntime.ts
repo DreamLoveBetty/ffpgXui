@@ -139,7 +139,18 @@ export class MediaRuntime {
       getDefaultDownloadsBaseDir: config.defaultDownloadsBaseDir
         ? () => config.defaultDownloadsBaseDir!
         : undefined,
-      onProgress: config.onDownloadProgress
+      onProgress: config.onDownloadProgress,
+      thumbnailCacheDir: join(thumbnailCacheDir, 'downloads'),
+      extractLocalVideoCover: async (videoFilePath, outputPath, durationSec) => {
+        const ffmpegPath = (await this.resolveBinaries()).ffmpegPath;
+        return this.thumbnailService.extractCoverToFile(
+          ffmpegPath,
+          videoFilePath,
+          outputPath,
+          durationSec
+        );
+      },
+      resolveLocalFileUrl: (localFilePath) => this.rangeServer.getStreamUrl(localFilePath).url
     });
   }
 
@@ -147,8 +158,8 @@ export class MediaRuntime {
     if (!this.started) {
       await this.settingsStore.load();
       await this.cookieSessionManager.load();
-      await this.downloadManager.ensureLoaded();
       await this.rangeServer.start();
+      await this.downloadManager.ensureLoaded();
       this.started = true;
     } else if (!this.rangeServer.isRunning()) {
       await this.rangeServer.start();
@@ -230,6 +241,7 @@ export class MediaRuntime {
     }
     if (scope === 'all' || scope === 'thumbnails') {
       await this.thumbnailService.clearCache();
+      this.downloadManager.resetThumbnailBackfillState();
     }
     return this.getCacheStats();
   }

@@ -1,9 +1,9 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type {
   AppSettings,
@@ -21,6 +21,7 @@ import type { CookieSessionManager } from './cookieSessionManager';
 import type { DownloadBinaryResolver } from './downloadBinaryResolver';
 import { translateDownloadError } from './downloadErrorTranslator';
 import type { DownloadStore } from './downloadStore';
+import { cacheRemoteThumbnail } from './downloadThumbnailCache';
 import {
   detectPlatformFromExtractor,
   detectPlatformFromUrl,
@@ -39,6 +40,14 @@ export interface DownloadManagerDeps {
   getFfmpegPath: () => Promise<string | null>;
   getDefaultDownloadsBaseDir?: () => string;
   onProgress?: (payload: DownloadProgressPayload) => void;
+  thumbnailCacheDir?: string;
+  extractLocalVideoCover?: (
+    videoFilePath: string,
+    outputPath: string,
+    durationSec?: number
+  ) => Promise<string | undefined>;
+  resolveLocalFileUrl?: (localFilePath: string) => string;
+  fetchRemoteThumbnail?: typeof cacheRemoteThumbnail;
 }
 
 export interface ParsedProgressLine {
@@ -240,10 +249,29 @@ export class DownloadManager {
   private loaded = false;
   private readonly activeProcesses = new Map<string, ChildProcess>();
   private readonly cancelledIds = new Set<string>();
+  private readonly inFlightThumbnails = new Map<string, Promise<string | null>>();
+  private readonly attemptedBackfillIds = new Set<string>();
+  private backfillRunning = false;
   private runningCount = 0;
 
   constructor(deps: DownloadManagerDeps) {
     this.deps = deps;
+  }
+
+  resetThumbnailBackfillState(): void {
+    this.attemptedBackfillIds.clear();
+  }
+
+  private toPublicTask(task: DownloadTaskRecord): DownloadTaskRecord {
+    const copy: DownloadTaskRecord = { ...task };
+    if (task.thumbnailPath && existsSync(task.thumbnailPath) && this.deps.resolveLocalFileUrl) {
+      try {
+        copy.thumbnailUrl = this.deps.resolveLocalFileUrl(task.thumbnailPath);
+      } catch {
+        // RangeMediaServer may not be running yet; keep existing URL
+      }
+    }
+    return copy;
   }
 
   async ensureLoaded(): Promise<void> {
@@ -277,8 +305,9 @@ export class DownloadManager {
 
   async listTasks(): Promise<{ tasks: DownloadTaskRecord[]; defaultDownloadDir: string }> {
     await this.ensureLoaded();
+    void this.backfillMissingThumbnails();
     return {
-      tasks: this.tasks.map((t) => ({ ...t })),
+      tasks: this.tasks.map((t) => this.toPublicTask(t)),
       defaultDownloadDir: await this.getDefaultDownloadRoot()
     };
   }
@@ -377,6 +406,29 @@ export class DownloadManager {
         });
       }
 
+      const rawThumbUrl = stringOrUndefined(info.thumbnail);
+      let resolvedProbeThumbUrl = rawThumbUrl;
+      if (rawThumbUrl && this.deps.thumbnailCacheDir && this.deps.resolveLocalFileUrl) {
+        const fileStem = `probe_${createHash('sha256').update(rawThumbUrl).digest('hex').slice(0, 16)}`;
+        const fetcher = this.deps.fetchRemoteThumbnail ?? cacheRemoteThumbnail;
+        const cached = await fetcher({
+          url: rawThumbUrl,
+          cacheDir: this.deps.thumbnailCacheDir,
+          fileStem,
+          platform: finalPlatform,
+          proxyMode: settings.downloadProxyMode,
+          proxyUrl: settings.downloadProxyUrl,
+          timeoutMs: 5000
+        });
+        if (cached && existsSync(cached)) {
+          try {
+            resolvedProbeThumbUrl = this.deps.resolveLocalFileUrl(cached);
+          } catch {
+            // RangeMediaServer unavailable; keep remote URL
+          }
+        }
+      }
+
       return {
         inputUrl: rawInput.trim(),
         normalizedUrl: url,
@@ -385,7 +437,7 @@ export class DownloadManager {
         title: String(info.title || info.fulltitle || url),
         author: stringOrUndefined(info.uploader ?? info.channel ?? info.creator),
         durationSec: numberOrUndefined(info.duration),
-        thumbnailUrl: stringOrUndefined(info.thumbnail),
+        thumbnailUrl: resolvedProbeThumbUrl,
         maxHeight: maxHeight || undefined,
         formats,
         usedAuth,
@@ -490,7 +542,7 @@ export class DownloadManager {
     this.emitProgress(createdTasks[0]);
     void this.pumpQueue();
 
-    return createdTasks.map((t) => ({ ...t }));
+    return createdTasks.map((t) => this.toPublicTask(t));
   }
 
   async cancelTask(taskId: string): Promise<DownloadTaskRecord | null> {
@@ -499,7 +551,7 @@ export class DownloadManager {
     if (!task) return null;
 
     if (task.status === 'completed' || task.status === 'cancelled') {
-      return { ...task };
+      return this.toPublicTask(task);
     }
 
     this.cancelledIds.add(taskId);
@@ -515,7 +567,7 @@ export class DownloadManager {
     task.updatedAt = new Date().toISOString();
     await this.deps.downloadStore.saveAll(this.tasks);
     this.emitProgress(task);
-    return { ...task };
+    return this.toPublicTask(task);
   }
 
   async retryTask(taskId: string): Promise<DownloadTaskRecord | null> {
@@ -529,10 +581,11 @@ export class DownloadManager {
       task.status === 'merging' ||
       task.status === 'queued'
     ) {
-      return { ...task };
+      return this.toPublicTask(task);
     }
 
     this.cancelledIds.delete(taskId);
+    this.attemptedBackfillIds.delete(taskId);
     task.status = 'queued';
     task.progress = 0;
     task.speedText = undefined;
@@ -546,7 +599,7 @@ export class DownloadManager {
     await this.deps.downloadStore.saveAll(this.tasks);
     this.emitProgress(task);
     void this.pumpQueue();
-    return { ...task };
+    return this.toPublicTask(task);
   }
 
   async removeTask(taskId: string, deleteFile = false): Promise<DownloadTaskRecord[]> {
@@ -567,21 +620,27 @@ export class DownloadManager {
     }
 
     this.tasks = this.tasks.filter((t) => t.id !== taskId);
+    if (task) {
+      await this.deleteTaskCachedThumbnail(task);
+    }
     await this.deps.downloadStore.saveAll(this.tasks);
     this.emitProgress();
-    return this.tasks.map((t) => ({ ...t }));
+    return this.tasks.map((t) => this.toPublicTask(t));
   }
 
   async clearCompleted(platform: DownloadPlatform | 'all' = 'all'): Promise<DownloadTaskRecord[]> {
     await this.ensureLoaded();
+    const removed: DownloadTaskRecord[] = [];
     this.tasks = this.tasks.filter((task) => {
       if (task.status !== 'completed') return true;
       if (platform !== 'all' && task.platform !== platform) return true;
+      removed.push(task);
       return false;
     });
+    await Promise.all(removed.map((t) => this.deleteTaskCachedThumbnail(t)));
     await this.deps.downloadStore.saveAll(this.tasks);
     this.emitProgress();
-    return this.tasks.map((t) => ({ ...t }));
+    return this.tasks.map((t) => this.toPublicTask(t));
   }
 
   async cleanupAll(): Promise<void> {
@@ -711,6 +770,7 @@ export class DownloadManager {
           const thumb = line.slice('FFPGX_META_THUMB:'.length).trim();
           if (thumb && thumb !== 'NA' && thumb.startsWith('http')) {
             task.thumbnailUrl = thumb;
+            void this.cacheTaskRemoteThumbnail(task, thumb);
           }
           return;
         }
@@ -911,6 +971,8 @@ export class DownloadManager {
         }
       }
 
+      await this.ensureCompletedTaskThumbnail(task, 4000).catch(() => undefined);
+
       // Check Bilibili guest low-resolution unlock hint (non-blocking)
       if (
         task.platform === 'bilibili' &&
@@ -949,10 +1011,139 @@ export class DownloadManager {
     }
   }
 
+  private cacheTaskRemoteThumbnail(
+    task: DownloadTaskRecord,
+    remoteUrl: string,
+    timeoutMs = 8000
+  ): Promise<string | null> {
+    const cacheDir = this.deps.thumbnailCacheDir;
+    if (!cacheDir || !/^https?:\/\//i.test(remoteUrl)) {
+      return Promise.resolve(null);
+    }
+    if (task.thumbnailPath && existsSync(task.thumbnailPath)) {
+      return Promise.resolve(task.thumbnailPath);
+    }
+
+    const existing = this.inFlightThumbnails.get(task.id);
+    if (existing) {
+      return existing;
+    }
+
+    const promise = (async () => {
+      const settings = await this.deps.getSettings();
+      const fetcher = this.deps.fetchRemoteThumbnail ?? cacheRemoteThumbnail;
+      const cachedPath = await fetcher({
+        url: remoteUrl,
+        cacheDir,
+        fileStem: `task_${task.id}`,
+        platform: task.platform,
+        proxyMode: settings.downloadProxyMode,
+        proxyUrl: settings.downloadProxyUrl,
+        timeoutMs
+      });
+
+      if (!cachedPath || !existsSync(cachedPath)) {
+        return null;
+      }
+
+      if (!this.tasks.includes(task)) {
+        await rm(cachedPath, { force: true }).catch(() => undefined);
+        return null;
+      }
+
+      task.thumbnailPath = cachedPath;
+      await this.deps.downloadStore.saveAll(this.tasks);
+      this.emitProgress(task);
+      return cachedPath;
+    })();
+
+    this.inFlightThumbnails.set(task.id, promise);
+    return promise.finally(() => {
+      if (this.inFlightThumbnails.get(task.id) === promise) {
+        this.inFlightThumbnails.delete(task.id);
+      }
+    });
+  }
+
+  private async ensureCompletedTaskThumbnail(
+    task: DownloadTaskRecord,
+    remoteTimeoutMs = 4000
+  ): Promise<void> {
+    const cacheDir = this.deps.thumbnailCacheDir;
+    if (!cacheDir) return;
+
+    const inflight = this.inFlightThumbnails.get(task.id);
+    if (inflight) {
+      await inflight.catch(() => undefined);
+    }
+
+    if (task.thumbnailPath && existsSync(task.thumbnailPath)) {
+      return;
+    }
+
+    if (task.thumbnailUrl && /^https?:\/\//i.test(task.thumbnailUrl)) {
+      await this.cacheTaskRemoteThumbnail(task, task.thumbnailUrl, remoteTimeoutMs);
+      if (task.thumbnailPath && existsSync(task.thumbnailPath)) {
+        return;
+      }
+    }
+
+    if (
+      !task.audioOnly &&
+      task.outputPath &&
+      existsSync(task.outputPath) &&
+      this.deps.extractLocalVideoCover
+    ) {
+      const destPath = join(cacheDir, `task_${task.id}_frame.jpg`);
+      const extracted = await this.deps
+        .extractLocalVideoCover(task.outputPath, destPath, task.durationSec)
+        .catch(() => undefined);
+
+      if (extracted && existsSync(extracted) && this.tasks.includes(task)) {
+        task.thumbnailPath = extracted;
+        await this.deps.downloadStore.saveAll(this.tasks);
+        this.emitProgress(task);
+      }
+    }
+  }
+
+  private async backfillMissingThumbnails(): Promise<void> {
+    if (this.backfillRunning || !this.deps.thumbnailCacheDir) return;
+
+    const pending = this.tasks.filter(
+      (t) =>
+        t.status === 'completed' &&
+        !this.attemptedBackfillIds.has(t.id) &&
+        (!t.thumbnailPath || !existsSync(t.thumbnailPath))
+    );
+    if (pending.length === 0) return;
+
+    this.backfillRunning = true;
+    try {
+      for (const task of pending) {
+        this.attemptedBackfillIds.add(task.id);
+        if (!this.tasks.includes(task)) continue;
+        await this.ensureCompletedTaskThumbnail(task, 4000).catch(() => undefined);
+      }
+    } finally {
+      this.backfillRunning = false;
+    }
+  }
+
+  private async deleteTaskCachedThumbnail(task: DownloadTaskRecord): Promise<void> {
+    if (!task.thumbnailPath || !this.deps.thumbnailCacheDir) return;
+    const cacheRoot = resolve(this.deps.thumbnailCacheDir);
+    const target = resolve(task.thumbnailPath);
+    const rel = relative(cacheRoot, target);
+    if (rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)) {
+      await rm(target, { force: true }).catch(() => undefined);
+    }
+  }
+
   private emitProgress(updatedTask?: DownloadTaskRecord): void {
     this.deps.onProgress?.({
-      tasks: this.tasks.map((t) => ({ ...t })),
-      ...(updatedTask ? { updatedTask: { ...updatedTask } } : {})
+      tasks: this.tasks.map((t) => this.toPublicTask(t)),
+      ...(updatedTask ? { updatedTask: this.toPublicTask(updatedTask) } : {})
     });
   }
 }

@@ -16,6 +16,7 @@ import {
   Sparkles,
   Subtitles,
   Upload,
+  Video,
   X,
   XCircle
 } from 'lucide-react';
@@ -95,6 +96,7 @@ export function OnlineDownloadView() {
   const logoutPlatform = useDownloadStore((s) => s.logoutPlatform);
 
   const [expandedStderrId, setExpandedStderrId] = useState<string | null>(null);
+  const [failedProbeThumbUrl, setFailedProbeThumbUrl] = useState<string | null>(null);
 
   const revealLabel = getRevealInFolderLabel(platform, 'show');
   const detectedUrls = useMemo(() => extractClientUrlsWithPlatform(rawUrlInput), [rawUrlInput]);
@@ -440,12 +442,25 @@ export function OnlineDownloadView() {
           <div className="rounded-2xl border border-line/[0.1] bg-surface/75 p-3">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex min-w-0 flex-1 items-start gap-3">
-                {probeResult.thumbnailUrl && (
+                {probeResult.thumbnailUrl && failedProbeThumbUrl !== probeResult.thumbnailUrl ? (
                   <img
                     src={probeResult.thumbnailUrl}
                     alt={probeResult.title}
+                    referrerPolicy="no-referrer"
+                    onError={() => setFailedProbeThumbUrl(probeResult.thumbnailUrl ?? null)}
                     className="h-14 w-24 shrink-0 rounded-lg border border-line/[0.08] object-cover"
+                    draggable={false}
                   />
+                ) : (
+                  <div className="flex h-14 w-24 shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg border border-line/[0.08] bg-fill/80 text-ink-muted">
+                    <Video
+                      className="h-4 w-4"
+                      style={{ color: PLATFORM_UI_MAP[probeResult.platform].dotColor }}
+                    />
+                    <span className="text-[9px] font-semibold leading-none">
+                      {PLATFORM_UI_MAP[probeResult.platform].shortLabel}
+                    </span>
+                  </div>
                 )}
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">

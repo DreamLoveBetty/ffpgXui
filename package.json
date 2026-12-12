@@ -1,6 +1,6 @@
 {
   "name": "ffpgxui",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Cross-platform desktop video processing workstation powered by FFmpeg & ffprobe",
   "license": "GPL-3.0-only",
   "main": "./out/main/index.js",

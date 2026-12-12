@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -19,6 +19,7 @@ import {
   parseYtDlpProgressLine
 } from '@main/download/downloadManager';
 import { DownloadStore } from '@main/download/downloadStore';
+import { detectImageExtension } from '@main/download/downloadThumbnailCache';
 import {
   detectPlatformFromExtractor,
   detectPlatformFromUrl,
@@ -577,6 +578,171 @@ process.exit(0);
       (argv) => argv.includes('https://x.com/private/status/999') && argv.includes('--cookies')
     );
     expect(xAuthedInvocation).toBeDefined();
+  });
+
+  it('validates image magic bytes and rejects non-image cover responses', () => {
+    expect(detectImageExtension(Buffer.from([0xff, 0xd8, 0xff, 0xe0]))).toBe('.jpg');
+    expect(detectImageExtension(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(
+      '.png'
+    );
+    expect(
+      detectImageExtension(Buffer.concat([Buffer.from('RIFF'), Buffer.from([0, 0, 0, 0]), Buffer.from('WEBP')]))
+    ).toBe('.webp');
+    expect(detectImageExtension(Buffer.from('GIF89a'))).toBe('.gif');
+    expect(detectImageExtension(Buffer.from('<html>403 Forbidden</html>'))).toBeNull();
+    expect(detectImageExtension(Buffer.alloc(0))).toBeNull();
+  });
+
+  it('caches download covers locally, falls back to local video frames, self-heals legacy tasks, and cleans up on removeTask', async () => {
+    if (process.platform === 'win32') return;
+
+    const root = await makeTempDir();
+    const userDataDir = join(root, 'userData');
+    const downloadsRoot = join(root, 'Downloads');
+    const thumbCacheDir = join(root, 'cache', 'thumbnails', 'downloads');
+    const mockBinDir = join(root, 'mock-bin');
+    await mkdir(mockBinDir, { recursive: true });
+
+    const mockYtDlpPath = join(mockBinDir, 'yt-dlp');
+    const mockScript = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+if (args.includes('--version')) {
+  console.log('2026.01.31');
+  process.exit(0);
+}
+const outIdx = args.indexOf('-o');
+const outTemplate = outIdx >= 0 ? args[outIdx + 1] : '';
+const outDir = path.dirname(outTemplate);
+fs.mkdirSync(outDir, { recursive: true });
+const url = args[args.length - 1] || '';
+const isXhs = url.includes('xiaohongshu');
+const finalFile = path.join(outDir, isXhs ? 'xhs_clip.mp4' : 'x_clip.mp4');
+fs.writeFileSync(finalFile, 'fake-mp4-video');
+console.log('FFPGX_META_EXTRACTOR:' + (isXhs ? 'XiaoHongShu' : 'Twitter'));
+console.log('FFPGX_META_TITLE:' + (isXhs ? '小红书视频' : 'X 视频'));
+console.log('FFPGX_META_THUMB:' + (isXhs ? 'http://sns-webpic-qc.xhscdn.com/expired/cover.jpg' : 'https://pbs.twimg.com/valid.jpg'));
+console.log('FFPGX_FINAL_PATH:' + finalFile);
+process.exit(0);
+`;
+    await writeFile(mockYtDlpPath, mockScript, 'utf8');
+    await chmod(mockYtDlpPath, 0o755);
+
+    const settings: AppSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      customYtDlpPath: mockYtDlpPath,
+      defaultDownloadDir: downloadsRoot,
+      downloadConcurrency: 1,
+      downloadSubfolderByPlatform: true
+    };
+
+    const legacyVideoPath = join(downloadsRoot, 'Xiaohongshu', 'legacy_xhs.mp4');
+    await mkdir(join(downloadsRoot, 'Xiaohongshu'), { recursive: true });
+    await writeFile(legacyVideoPath, 'legacy-mp4-video');
+
+    const downloadStore = new DownloadStore({ configDir: join(userDataDir, 'config') });
+    await downloadStore.saveAll([
+      {
+        id: 'dl_legacy_xhs',
+        platform: 'xiaohongshu',
+        sourceUrl: 'https://www.xiaohongshu.com/discovery/item/legacy1',
+        normalizedUrl: 'https://www.xiaohongshu.com/discovery/item/legacy1',
+        title: '历史小红书记录',
+        qualityPreset: 'best',
+        audioOnly: false,
+        downloadSubtitles: false,
+        thumbnailUrl: 'http://sns-webpic-qc.xhscdn.com/202612102202/expired/old.jpg',
+        outputDir: join(downloadsRoot, 'Xiaohongshu'),
+        outputPath: legacyVideoPath,
+        status: 'completed',
+        progress: 100,
+        usedAuth: false,
+        createdAt: '2026-12-10T10:00:00Z',
+        updatedAt: '2026-12-10T10:00:10Z',
+        completedAt: '2026-12-10T10:00:10Z'
+      }
+    ]);
+
+    const resolver = new DownloadBinaryResolver({
+      userDataDir,
+      isPackaged: false,
+      appRootPath: root,
+      pathEnv: '',
+      extraPathDirs: []
+    });
+    const cookieManager = new CookieSessionManager({
+      configDir: join(userDataDir, 'config'),
+      cacheDir: join(userDataDir, 'cache')
+    });
+
+    const manager = new DownloadManager({
+      binaryResolver: resolver,
+      cookieManager,
+      downloadStore,
+      getSettings: async () => settings,
+      getFfmpegPath: async () => '/fake/bin/ffmpeg',
+      thumbnailCacheDir: thumbCacheDir,
+      fetchRemoteThumbnail: async ({ url, cacheDir, fileStem }) => {
+        if (url.includes('expired')) {
+          return null;
+        }
+        await mkdir(cacheDir, { recursive: true });
+        const dest = join(cacheDir, `${fileStem}.jpg`);
+        await writeFile(dest, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]));
+        return dest;
+      },
+      extractLocalVideoCover: async (_videoPath, outputPath) => {
+        await mkdir(thumbCacheDir, { recursive: true });
+        await writeFile(outputPath, Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x10]));
+        return outputPath;
+      },
+      resolveLocalFileUrl: (filePath) =>
+        `http://127.0.0.1:45678/stream/fake?path=${encodeURIComponent(filePath)}&token=demo`
+    });
+
+    // 1. Auto-backfill legacy record with expired remote URL using local FFmpeg fallback
+    await manager.listTasks();
+    await waitUntil(async () => {
+      const { tasks } = await manager.listTasks();
+      const legacy = tasks.find((t) => t.id === 'dl_legacy_xhs');
+      return Boolean(legacy?.thumbnailPath && legacy.thumbnailUrl?.startsWith('http://127.0.0.1:45678/stream/'));
+    });
+
+    // 2. Live download with valid remote cover -> caches remote cover locally
+    const [xTask] = await manager.enqueueDownloads({
+      rawInput: 'https://x.com/test/status/1',
+      qualityPreset: 'best'
+    });
+    await waitUntil(async () => {
+      const { tasks } = await manager.listTasks();
+      return tasks.find((t) => t.id === xTask.id)?.status === 'completed';
+    });
+    const xDone = (await manager.listTasks()).tasks.find((t) => t.id === xTask.id)!;
+    expect(xDone.thumbnailPath).toBe(join(thumbCacheDir, `task_${xTask.id}.jpg`));
+    expect(xDone.thumbnailUrl).toContain('http://127.0.0.1:45678/stream/');
+
+    // 3. Live download with expired remote cover -> falls back to local video frame
+    const [xhsTask] = await manager.enqueueDownloads({
+      rawInput: 'https://www.xiaohongshu.com/discovery/item/live2',
+      qualityPreset: 'best'
+    });
+    await waitUntil(async () => {
+      const { tasks } = await manager.listTasks();
+      return tasks.find((t) => t.id === xhsTask.id)?.status === 'completed';
+    });
+    const xhsDone = (await manager.listTasks()).tasks.find((t) => t.id === xhsTask.id)!;
+    expect(xhsDone.thumbnailPath).toBe(join(thumbCacheDir, `task_${xhsTask.id}_frame.jpg`));
+    expect(xhsDone.thumbnailUrl).toContain('http://127.0.0.1:45678/stream/');
+
+    // 4. Persisted JSON must NEVER contain ephemeral 127.0.0.1 session stream URLs
+    const persistedRaw = await readFile(downloadStore.getFilePath(), 'utf8');
+    expect(persistedRaw).not.toContain('http://127.0.0.1:45678');
+
+    // 5. Removing a task deletes its cached cover thumbnail cleanly
+    await access(xDone.thumbnailPath!);
+    await manager.removeTask(xTask.id);
+    await expect(access(xDone.thumbnailPath!)).rejects.toThrow();
   });
 });
 
