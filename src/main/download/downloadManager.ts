@@ -379,7 +379,10 @@ export class DownloadManager {
       );
     }
 
-    const cookiesFilePath = await this.deps.cookieManager.exportCookiesForTask(detectedPlatform);
+    const cookiesFilePath = await this.deps.cookieManager.exportCookiesForTask(
+      detectedPlatform,
+      url
+    );
     const usedAuth = Boolean(cookiesFilePath);
 
     const commonArgs = buildCommonYtDlpArgs({
@@ -733,8 +736,11 @@ export class DownloadManager {
 
       await mkdir(task.outputDir, { recursive: true });
 
-      // Guest-first: exportCookiesForTask returns null unless user authenticated this platform
-      const cookiesFilePath = await this.deps.cookieManager.exportCookiesForTask(task.platform);
+      // Guest-first: exportCookiesForTask returns null unless authenticated or active in inline browser
+      const cookiesFilePath = await this.deps.cookieManager.exportCookiesForTask(
+        task.platform,
+        task.normalizedUrl
+      );
       task.usedAuth = Boolean(cookiesFilePath);
 
       const args = buildYtDlpDownloadArgs({

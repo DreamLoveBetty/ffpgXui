@@ -8,7 +8,8 @@ import type {
   HwAccelCapabilities,
   JobProgressEvent,
   PlatformAuthState,
-  ProxyState
+  ProxyState,
+  SiteBookmarksSnapshot
 } from '../../shared/types';
 import { IpcChannels } from '../../shared/ipc';
 import type { IpcContext } from '../ipc';
@@ -16,6 +17,7 @@ import { CookieSessionManager } from '../download/cookieSessionManager';
 import { DownloadBinaryResolver } from '../download/downloadBinaryResolver';
 import { DownloadManager } from '../download/downloadManager';
 import { DownloadStore } from '../download/downloadStore';
+import { SiteBookmarkManager } from '../download/siteBookmarkManager';
 import { BinaryResolver } from '../ffmpeg/binaryResolver';
 import { HwAccelDetector } from '../ffmpeg/hwAccelDetector';
 import { ProbeService } from '../ffmpeg/probeService';
@@ -39,6 +41,7 @@ export interface MediaRuntimeConfig {
   onBatchProgress?: (state: BatchTaskState) => void;
   onDownloadProgress?: (payload: DownloadProgressPayload) => void;
   onDownloadAuthUpdated?: (states: PlatformAuthState[]) => void;
+  onDownloadBookmarksUpdated?: (snapshot: SiteBookmarksSnapshot) => void;
 }
 
 /**
@@ -62,6 +65,7 @@ export class MediaRuntime {
   readonly downloadBinaryResolver: DownloadBinaryResolver;
   readonly cookieSessionManager: CookieSessionManager;
   readonly downloadManager: DownloadManager;
+  readonly siteBookmarkManager: SiteBookmarkManager;
 
   private readonly cacheDir: string;
   private started = false;
@@ -152,6 +156,13 @@ export class MediaRuntime {
       },
       resolveLocalFileUrl: (localFilePath) => this.rangeServer.getStreamUrl(localFilePath).url
     });
+    this.siteBookmarkManager = new SiteBookmarkManager({
+      configDir,
+      coverCacheDir: join(this.cacheDir, 'bookmark-covers'),
+      getSettings: () => this.settingsStore.get(),
+      resolveLocalFileUrl: (localFilePath) => this.rangeServer.getStreamUrl(localFilePath).url,
+      onUpdated: config.onDownloadBookmarksUpdated
+    });
   }
 
   async ensureStarted(): Promise<void> {
@@ -160,6 +171,7 @@ export class MediaRuntime {
       await this.cookieSessionManager.load();
       await this.rangeServer.start();
       await this.downloadManager.ensureLoaded();
+      await this.siteBookmarkManager.ensureLoaded();
       this.started = true;
     } else if (!this.rangeServer.isRunning()) {
       await this.rangeServer.start();
@@ -280,6 +292,9 @@ export async function getSharedMediaRuntime(context: IpcContext): Promise<MediaR
       },
       onDownloadAuthUpdated: (states) => {
         latestContext?.emitToRenderer(IpcChannels.DOWNLOAD_AUTH_UPDATED, states);
+      },
+      onDownloadBookmarksUpdated: (snapshot) => {
+        latestContext?.emitToRenderer(IpcChannels.DOWNLOAD_BOOKMARKS_UPDATED, snapshot);
       }
     });
   }

@@ -8,13 +8,16 @@ import {
   type DownloadProgressPayload,
   type DownloadTaskRecord,
   type HotUpdateStatus,
+  type InlineBrowserState,
   type JobProgressEvent,
   type JobSpec,
   type MediaInfo,
   type PlatformAuthState,
   type Preset,
   type ProjectFileV1,
-  type ProxyState
+  type ProxyState,
+  type SiteBookmarkFolder,
+  type SiteBookmarksSnapshot
 } from '@shared/types';
 import type { WindowApi } from '@shared/ipc';
 import App from '@renderer/App';
@@ -119,8 +122,24 @@ function createMockWindowApi(mediaList: MediaInfo[]) {
   let updateStatusListener: ((status: HotUpdateStatus) => void) | null = null;
   let downloadProgressListener: ((payload: DownloadProgressPayload) => void) | null = null;
   let downloadAuthListener: ((states: PlatformAuthState[]) => void) | null = null;
+  let bookmarksListener: ((snapshot: SiteBookmarksSnapshot) => void) | null = null;
+  let browserStateListener: ((state: InlineBrowserState) => void) | null = null;
   let presetsStore: Preset[] = [...FALLBACK_FORMAT_PRESETS];
   let downloadTasksStore: DownloadTaskRecord[] = [];
+  let bookmarksStore: SiteBookmarksSnapshot = { folders: [], mutedPromptSiteKeys: [] };
+  let browserStateStore: InlineBrowserState = {
+    isOpen: false,
+    visible: false,
+    url: '',
+    title: '',
+    siteKey: null,
+    siteName: null,
+    isLoading: false,
+    canGoBack: false,
+    canGoForward: false,
+    blockedPopupCount: 0,
+    errorText: null
+  };
   let downloadAuthStore: PlatformAuthState[] = [
     { platform: 'youtube', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
     { platform: 'x', loggedIn: false, authSource: 'none', cookieCount: 0, cookiesFilePath: null },
@@ -604,7 +623,197 @@ function createMockWindowApi(mediaList: MediaInfo[]) {
           downloadAuthListener = null;
         };
       }),
-      onYtDlpUpdateProgress: vi.fn().mockImplementation(() => () => {})
+      onYtDlpUpdateProgress: vi.fn().mockImplementation(() => () => {}),
+      getBookmarks: vi.fn().mockImplementation(async () => ({
+        ok: true,
+        data: bookmarksStore
+      })),
+      addBookmark: vi.fn().mockImplementation(async (input) => {
+        const raw = String(input?.rawInput ?? '').trim();
+        const url = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+        const parsed = new URL(url);
+        const host = parsed.hostname.replace(/^www\./, '').toLowerCase();
+        const siteKey = host.endsWith('bilibili.com')
+          ? 'bilibili.com'
+          : host.endsWith('vimeo.com')
+            ? 'vimeo.com'
+            : host;
+        const siteName =
+          siteKey === 'bilibili.com'
+            ? '哔哩哔哩'
+            : siteKey === 'vimeo.com'
+              ? 'Vimeo'
+              : siteKey.split('.')[0] ?? siteKey;
+        const now = '2026-12-28T10:00:00Z';
+        let folder = bookmarksStore.folders.find((f) => f.siteKey === siteKey);
+        let createdFolder = false;
+        if (!folder) {
+          createdFolder = true;
+          folder = {
+            siteKey,
+            siteName,
+            domain: siteKey,
+            homeUrl: `https://${siteKey}/`,
+            platform: siteKey === 'bilibili.com' ? 'bilibili' : 'other',
+            color: siteKey === 'bilibili.com' ? '#FB7299' : '#0EA5E9',
+            badgeText: siteKey === 'bilibili.com' ? 'BILI' : 'VIM',
+            pages: [],
+            createdAt: now,
+            updatedAt: now
+          };
+          bookmarksStore = {
+            ...bookmarksStore,
+            folders: [folder, ...bookmarksStore.folders]
+          };
+        }
+        const page = {
+          id: `bm_${folder.pages.length + 1}_${Date.now()}`,
+          url,
+          normalizedUrl: url,
+          title: input?.title || `${siteName} 收藏页面`,
+          author: input?.author,
+          durationSec: input?.durationSec,
+          resolution: input?.resolution,
+          downloadedPath: input?.downloadedPath,
+          thumbnailUrl: input?.remoteThumbnailUrl,
+          createdAt: now,
+          updatedAt: now
+        };
+        folder.pages = [page, ...folder.pages.filter((p) => p.normalizedUrl !== url)];
+        bookmarksStore = {
+          ...bookmarksStore,
+          folders: bookmarksStore.folders.map((f) => (f.siteKey === siteKey ? { ...folder! } : f))
+        };
+        bookmarksListener?.(bookmarksStore);
+        return {
+          ok: true,
+          data: { snapshot: bookmarksStore, folder, page, createdFolder }
+        };
+      }),
+      renameBookmarkFolder: vi.fn().mockImplementation(async ({ siteKey, siteName, color }) => {
+        bookmarksStore = {
+          ...bookmarksStore,
+          folders: bookmarksStore.folders.map((f) =>
+            f.siteKey === siteKey ? { ...f, siteName, ...(color ? { color } : {}) } : f
+          )
+        };
+        return { ok: true, data: bookmarksStore };
+      }),
+      removeBookmarkFolder: vi.fn().mockImplementation(async (siteKey: string) => {
+        bookmarksStore = {
+          ...bookmarksStore,
+          folders: bookmarksStore.folders.filter((f) => f.siteKey !== siteKey)
+        };
+        return { ok: true, data: bookmarksStore };
+      }),
+      removeBookmarkPage: vi.fn().mockImplementation(async ({ siteKey, pageId }) => {
+        bookmarksStore = {
+          ...bookmarksStore,
+          folders: bookmarksStore.folders.map((f) =>
+            f.siteKey === siteKey ? { ...f, pages: f.pages.filter((p) => p.id !== pageId) } : f
+          )
+        };
+        return { ok: true, data: bookmarksStore };
+      }),
+      muteBookmarkPrompt: vi.fn().mockImplementation(async (siteKey: string) => {
+        bookmarksStore = {
+          ...bookmarksStore,
+          mutedPromptSiteKeys: [...bookmarksStore.mutedPromptSiteKeys, siteKey]
+        };
+        return { ok: true, data: bookmarksStore };
+      }),
+      onBookmarksUpdated: vi.fn().mockImplementation((listener) => {
+        bookmarksListener = listener;
+        return () => {
+          bookmarksListener = null;
+        };
+      }),
+      getBrowserState: vi.fn().mockImplementation(async () => ({
+        ok: true,
+        data: browserStateStore
+      })),
+      openBrowser: vi.fn().mockImplementation(async (url: string) => {
+        const host = new URL(url).hostname.replace(/^www\./, '');
+        browserStateStore = {
+          ...browserStateStore,
+          isOpen: true,
+          visible: true,
+          url,
+          title: `Live ${host}`,
+          siteKey: host,
+          siteName: host,
+          isLoading: false,
+          canGoBack: false,
+          canGoForward: false
+        };
+        browserStateListener?.(browserStateStore);
+        return { ok: true, data: browserStateStore };
+      }),
+      navigateBrowser: vi.fn().mockImplementation(async (url: string) => {
+        const normalized = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+        const host = new URL(normalized).hostname.replace(/^www\./, '');
+        browserStateStore = {
+          ...browserStateStore,
+          isOpen: true,
+          url: normalized,
+          title: `Navigated ${host}`,
+          siteKey: host,
+          siteName: host,
+          canGoBack: true
+        };
+        browserStateListener?.(browserStateStore);
+        return { ok: true, data: browserStateStore };
+      }),
+      goBackBrowser: vi.fn().mockImplementation(async () => ({
+        ok: true,
+        data: browserStateStore
+      })),
+      goForwardBrowser: vi.fn().mockImplementation(async () => ({
+        ok: true,
+        data: browserStateStore
+      })),
+      reloadBrowser: vi.fn().mockImplementation(async () => ({
+        ok: true,
+        data: browserStateStore
+      })),
+      setBrowserBounds: vi.fn().mockImplementation(async (bounds) => {
+        browserStateStore = { ...browserStateStore, visible: Boolean(bounds?.visible) };
+        return { ok: true, data: browserStateStore };
+      }),
+      popoutBrowser: vi.fn().mockImplementation(async () => {
+        browserStateStore = { ...browserStateStore, visible: false };
+        return { ok: true, data: browserStateStore };
+      }),
+      bookmarkCurrentBrowserPage: vi.fn().mockImplementation(async () => {
+        const res = await api.download.addBookmark({
+          rawInput: browserStateStore.url,
+          title: browserStateStore.title || '当前浏览页'
+        });
+        return res;
+      }),
+      closeBrowser: vi.fn().mockImplementation(async () => {
+        browserStateStore = {
+          isOpen: false,
+          visible: false,
+          url: '',
+          title: '',
+          siteKey: null,
+          siteName: null,
+          isLoading: false,
+          canGoBack: false,
+          canGoForward: false,
+          blockedPopupCount: 0,
+          errorText: null
+        };
+        browserStateListener?.(browserStateStore);
+        return { ok: true, data: browserStateStore };
+      }),
+      onBrowserStateUpdated: vi.fn().mockImplementation((listener) => {
+        browserStateListener = listener;
+        return () => {
+          browserStateListener = null;
+        };
+      })
     },
     updater: {
       getStatus: vi.fn().mockResolvedValue({
@@ -671,6 +880,9 @@ function createMockWindowApi(mediaList: MediaInfo[]) {
     emitDownloadAuth: (states: PlatformAuthState[]) => {
       downloadAuthStore = states;
       downloadAuthListener?.(states);
+    },
+    seedBookmarks: (folders: SiteBookmarkFolder[], mutedPromptSiteKeys: string[] = []) => {
+      bookmarksStore = { folders, mutedPromptSiteKeys };
     }
   };
 }
@@ -714,7 +926,27 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
       isUpdatingYtDlp: false,
       ytDlpUpdateProgress: null,
       loggingInPlatform: null,
-      isAccountModalOpen: false
+      isAccountModalOpen: false,
+      subView: 'queue',
+      bookmarks: { folders: [], mutedPromptSiteKeys: [] },
+      selectedFolderSiteKey: null,
+      folderSearchQuery: '',
+      pendingBookmarkPromptTask: null,
+      browserState: {
+        isOpen: false,
+        visible: false,
+        url: '',
+        title: '',
+        siteKey: null,
+        siteName: null,
+        isLoading: false,
+        canGoBack: false,
+        canGoForward: false,
+        blockedPopupCount: 0,
+        errorText: null
+      },
+      isAddingBookmark: false,
+      isBookmarkingBrowserPage: false
     });
     useWorkspaceStore.setState({
       activeModule: 'video-edit',
@@ -2505,5 +2737,180 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
       'ffpgXui v0.1.4'
     );
     expect(within(nav).queryByText('V1')).not.toBeInTheDocument();
+  });
+
+  it('prompts to bookmark an unbookmarked site after download completes and groups saved pages into tactile folder pockets', async () => {
+    const { api, emitDownloadProgress } = createMockWindowApi([]);
+    window.ffpgx = api;
+
+    render(<App />);
+    const nav = screen.getByRole('navigation', { name: '主功能导航' });
+    fireEvent.click(within(nav).getByRole('button', { name: '在线下载' }));
+
+    const completedVimeoTask: DownloadTaskRecord = {
+      id: 'dl_vimeo_1',
+      platform: 'other',
+      siteName: 'Vimeo',
+      sourceUrl: 'https://vimeo.com/987654321',
+      normalizedUrl: 'https://vimeo.com/987654321',
+      title: 'Iceland Drone Reel',
+      author: 'StudioNorth',
+      durationSec: 214,
+      resolution: '4K',
+      qualityPreset: 'best',
+      audioOnly: false,
+      downloadSubtitles: false,
+      outputDir: '/tmp/Downloads/ffpgXui/Vimeo',
+      outputPath: '/tmp/Downloads/ffpgXui/Vimeo/Iceland.mp4',
+      status: 'completed',
+      progress: 100,
+      usedAuth: false,
+      createdAt: '2026-12-28T10:00:00Z',
+      updatedAt: '2026-12-28T10:01:00Z',
+      completedAt: '2026-12-28T10:01:00Z'
+    };
+
+    act(() => {
+      emitDownloadProgress({
+        tasks: [completedVimeoTask],
+        updatedTask: completedVimeoTask
+      });
+    });
+
+    const promptBanner = await screen.findByRole('region', { name: '下载完成站点收藏提示' });
+    expect(promptBanner).toHaveTextContent('Vimeo');
+
+    fireEvent.click(within(promptBanner).getByRole('button', { name: '加入站点收藏' }));
+
+    await waitFor(() => {
+      expect(api.download.addBookmark).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rawInput: 'https://vimeo.com/987654321',
+          title: 'Iceland Drone Reel',
+          author: 'StudioNorth'
+        })
+      );
+    });
+
+    // Switch to Site Bookmarks -> State 1 5-column folder pocket overview
+    fireEvent.click(screen.getByRole('button', { name: /站点收藏/ }));
+    const folderGrid = await screen.findByTestId('site-folders-grid');
+    expect(folderGrid.className).toContain('lg:grid-cols-5');
+    expect(within(folderGrid).getByText('Vimeo')).toBeInTheDocument();
+    expect(within(folderGrid).getByText('vimeo.com · 1 个')).toBeInTheDocument();
+  });
+
+  it('expands a site folder into the 3-column 4-cards-per-row layout and opens pages in the built-in browser with one-click download', async () => {
+    const { api, seedBookmarks } = createMockWindowApi([]);
+    seedBookmarks([
+      {
+        siteKey: 'bilibili.com',
+        siteName: '哔哩哔哩',
+        domain: 'bilibili.com',
+        homeUrl: 'https://www.bilibili.com/',
+        platform: 'bilibili',
+        color: '#FB7299',
+        badgeText: 'BILI',
+        createdAt: '2026-12-28T09:00:00Z',
+        updatedAt: '2026-12-28T10:00:00Z',
+        pages: [
+          {
+            id: 'bm_b1',
+            url: 'https://www.bilibili.com/video/BV1xx411c7m9',
+            normalizedUrl: 'https://www.bilibili.com/video/BV1xx411c7m9',
+            title: 'FFmpeg VideoToolbox 硬编调优实战',
+            author: '技术飓风',
+            durationSec: 510,
+            resolution: '1080P',
+            createdAt: '2026-12-28T10:00:00Z',
+            updatedAt: '2026-12-28T10:00:00Z'
+          },
+          {
+            id: 'bm_b2',
+            url: 'https://www.bilibili.com/video/BV1yy411c7m2',
+            normalizedUrl: 'https://www.bilibili.com/video/BV1yy411c7m2',
+            title: '4K 60fps 胶片调色样片',
+            author: '影视工坊',
+            durationSec: 258,
+            resolution: '4K',
+            createdAt: '2026-12-27T10:00:00Z',
+            updatedAt: '2026-12-27T10:00:00Z'
+          }
+        ]
+      },
+      {
+        siteKey: 'pornhub.com',
+        siteName: 'PornHub',
+        domain: 'pornhub.com',
+        homeUrl: 'https://www.pornhub.com/',
+        platform: 'other',
+        color: '#EA580C',
+        badgeText: 'PHUB',
+        createdAt: '2026-12-28T08:00:00Z',
+        updatedAt: '2026-12-28T08:00:00Z',
+        pages: [
+          {
+            id: 'bm_p1',
+            url: 'https://www.pornhub.com/view_video.php?viewkey=ph99',
+            normalizedUrl: 'https://www.pornhub.com/view_video.php?viewkey=ph99',
+            title: 'PH Sample Page',
+            createdAt: '2026-12-28T08:00:00Z',
+            updatedAt: '2026-12-28T08:00:00Z'
+          }
+        ]
+      }
+    ]);
+    window.ffpgx = api;
+
+    render(<App />);
+    const nav = screen.getByRole('navigation', { name: '主功能导航' });
+    fireEvent.click(within(nav).getByRole('button', { name: '在线下载' }));
+    fireEvent.click(screen.getByRole('button', { name: /站点收藏/ }));
+
+    // State 1: Click 哔哩哔哩 folder pocket -> enters State 2 3-column layout
+    const biliFolderBtn = await screen.findByRole('button', { name: /打开站点文件夹 哔哩哔哩/ });
+    fireEvent.click(biliFolderBtn);
+
+    const middleSidebar = await screen.findByRole('complementary', { name: '站点收藏文件夹列表' });
+    expect(within(middleSidebar).getByText('哔哩哔哩')).toBeInTheDocument();
+    expect(within(middleSidebar).getByText('PornHub')).toBeInTheDocument();
+
+    const pagesGrid = screen.getByTestId('folder-pages-grid');
+    expect(pagesGrid.className).toContain('lg:grid-cols-4');
+    expect(within(pagesGrid).getByText('FFmpeg VideoToolbox 硬编调优实战')).toBeInTheDocument();
+    expect(within(pagesGrid).getByText('4K 60fps 胶片调色样片')).toBeInTheDocument();
+
+    // Switch folder directly from the middle column drawer
+    fireEvent.click(within(middleSidebar).getByRole('button', { name: /PornHub/ }));
+    expect(screen.getByText('PH Sample Page')).toBeInTheDocument();
+
+    // Click "内置浏览" on card -> opens State 3 built-in WebContentsView browser
+    const phCard = document.querySelector('[data-bookmark-card="bm_p1"]') as HTMLElement;
+    fireEvent.click(within(phCard).getByRole('button', { name: '内置浏览' }));
+
+    await waitFor(() => {
+      expect(api.download.openBrowser).toHaveBeenCalledWith(
+        'https://www.pornhub.com/view_video.php?viewkey=ph99'
+      );
+    });
+
+    const browserWorkspace = await screen.findByLabelText('内置浏览器工作区');
+    expect(within(browserWorkspace).getByTestId('inline-browser-viewport')).toBeInTheDocument();
+
+    // One-click bookmark & download current browser page
+    fireEvent.click(within(browserWorkspace).getByRole('button', { name: /下载当前页视频/ }));
+    await waitFor(() => {
+      expect(api.download.start).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rawInput: 'https://www.pornhub.com/view_video.php?viewkey=ph99'
+        })
+      );
+    });
+
+    // Return back to bookmarks & back to State 1 overview
+    fireEvent.click(within(browserWorkspace).getByRole('button', { name: '返回收藏' }));
+    const sidebarAgain = await screen.findByRole('complementary', { name: '站点收藏文件夹列表' });
+    fireEvent.click(within(sidebarAgain).getByRole('button', { name: '全部文件夹' }));
+    expect(await screen.findByTestId('site-folders-grid')).toBeInTheDocument();
   });
 });

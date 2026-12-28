@@ -449,3 +449,31 @@ export const SubtitleParseResponseSchema: z.ZodType<SubtitleParseResponse> = z.o
   firstCueStartSec: z.number().nonnegative().nullable(),
   lastCueEndSec: z.number().nonnegative().nullable()
 });
+
+export const AddSiteBookmarkInputSchema = z.object({
+  rawInput: z.string().trim().min(1),
+  title: z.string().trim().max(300).optional(),
+  author: z.string().trim().max(160).optional(),
+  durationSec: z.number().nonnegative().optional(),
+  resolution: z.string().trim().max(40).optional(),
+  downloadedPath: z.string().trim().min(1).optional(),
+  sourceThumbnailPath: z.string().trim().min(1).optional(),
+  remoteThumbnailUrl: z.string().trim().min(1).optional()
+});
+
+export const RenameBookmarkFolderSchema = z.object({
+  siteKey: z.string().trim().min(1).max(160),
+  siteName: z.string().trim().min(1).max(80),
+  color: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .optional()
+});
+
+export const InlineBrowserBoundsSchema = z.object({
+  x: z.number().finite(),
+  y: z.number().finite(),
+  width: z.number().finite(),
+  height: z.number().finite(),
+  visible: z.boolean()
+});

@@ -14,6 +14,7 @@ import {
   Lock,
   RefreshCw,
   Sparkles,
+  Star,
   Trash2,
   Upload,
   Video,
@@ -38,6 +39,8 @@ export interface DownloadTaskCardProps {
   onOpenLoginWindow: (platform: DownloadPlatform, taskId: string) => void;
   onImportCookies: (platform: DownloadPlatform, taskId: string) => void;
   onToggleStderr: (taskId: string) => void;
+  isBookmarked?: boolean;
+  onBookmarkTask?: (task: DownloadTaskRecord) => void;
 }
 
 const PLATFORM_CODES: Record<DownloadPlatform, string> = {
@@ -116,7 +119,9 @@ export function DownloadTaskCard({
   onRevealInFinder,
   onOpenLoginWindow,
   onImportCookies,
-  onToggleStderr
+  onToggleStderr,
+  isBookmarked = false,
+  onBookmarkTask
 }: DownloadTaskCardProps) {
   const pInfo = PLATFORM_UI_MAP[task.platform];
   const displayLabel =
@@ -318,6 +323,22 @@ export function DownloadTaskCard({
                 >
                   <RefreshCw className="h-3 w-3" />
                   <span>重试</span>
+                </button>
+              )}
+
+              {onBookmarkTask && (
+                <button
+                  type="button"
+                  aria-label={isBookmarked ? `已收藏 ${task.title}` : `收藏站点页面 ${task.title}`}
+                  title={isBookmarked ? '已加入站点收藏夹（点击更新）' : '收藏到对应站点文件夹'}
+                  onClick={() => onBookmarkTask(task)}
+                  className={`glass-chip pressable flex h-6 w-6 items-center justify-center rounded-full transition-colors ${
+                    isBookmarked
+                      ? 'text-amber-500 hover:bg-amber-500/10'
+                      : 'text-ink-muted hover:bg-amber-500/10 hover:text-amber-600'
+                  }`}
+                >
+                  <Star className={`h-3 w-3 ${isBookmarked ? 'fill-current' : ''}`} />
                 </button>
               )}
 

@@ -619,6 +619,82 @@ export interface DownloadProgressPayload {
   updatedTask?: DownloadTaskRecord;
 }
 
+export interface SiteBookmarkPage {
+  id: string;
+  url: string;
+  normalizedUrl: string;
+  title: string;
+  author?: string;
+  durationSec?: number;
+  resolution?: string;
+  isHomePage?: boolean;
+  downloadedPath?: string;
+  thumbnailUrl?: string;
+  thumbnailPath?: string;
+  remoteThumbnailUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SiteBookmarkFolder {
+  siteKey: string;
+  siteName: string;
+  domain: string;
+  homeUrl: string;
+  platform: DownloadPlatform;
+  color: string;
+  badgeText: string;
+  pages: SiteBookmarkPage[];
+  pinned?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SiteBookmarksSnapshot {
+  folders: SiteBookmarkFolder[];
+  mutedPromptSiteKeys: string[];
+}
+
+export interface AddSiteBookmarkInput {
+  rawInput: string;
+  title?: string;
+  author?: string;
+  durationSec?: number;
+  resolution?: string;
+  downloadedPath?: string;
+  sourceThumbnailPath?: string;
+  remoteThumbnailUrl?: string;
+}
+
+export interface AddSiteBookmarkResult {
+  snapshot: SiteBookmarksSnapshot;
+  folder: SiteBookmarkFolder;
+  page?: SiteBookmarkPage;
+  createdFolder: boolean;
+}
+
+export interface InlineBrowserBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+}
+
+export interface InlineBrowserState {
+  isOpen: boolean;
+  visible: boolean;
+  url: string;
+  title: string;
+  siteKey: string | null;
+  siteName: string | null;
+  isLoading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  blockedPopupCount: number;
+  errorText?: string | null;
+}
+
 export interface AppSettings {
   customFfmpegPath: string | null;
   customFfprobePath: string | null;

@@ -654,3 +654,347 @@ export function getPlatformLabel(platform: DownloadPlatform, siteName?: string):
   }
   return PLATFORM_META[platform].label;
 }
+
+export interface SiteGroupingInfo {
+  siteKey: string;
+  siteName: string;
+  domain: string;
+  homeUrl: string;
+  platform: DownloadPlatform;
+  color: string;
+  badgeText: string;
+}
+
+const FOLDER_FALLBACK_PALETTE = [
+  '#3B82F6',
+  '#8B5CF6',
+  '#10B981',
+  '#F59E0B',
+  '#EC4899',
+  '#06B6D4',
+  '#6366F1',
+  '#F43F5E',
+  '#14B8A6',
+  '#EA580C'
+] as const;
+
+interface SiteBrandPreset {
+  siteKey: string;
+  siteName: string;
+  domain: string;
+  homeUrl: string;
+  color: string;
+  badgeText: string;
+}
+
+const CORE_PLATFORM_BRANDS: Record<Exclude<DownloadPlatform, 'other'>, SiteBrandPreset> = {
+  youtube: {
+    siteKey: 'youtube.com',
+    siteName: 'YouTube',
+    domain: 'youtube.com',
+    homeUrl: 'https://www.youtube.com/',
+    color: '#EF4444',
+    badgeText: 'YTB'
+  },
+  bilibili: {
+    siteKey: 'bilibili.com',
+    siteName: '哔哩哔哩',
+    domain: 'bilibili.com',
+    homeUrl: 'https://www.bilibili.com/',
+    color: '#FB7299',
+    badgeText: 'BILI'
+  },
+  x: {
+    siteKey: 'x.com',
+    siteName: 'X (Twitter)',
+    domain: 'x.com',
+    homeUrl: 'https://x.com/',
+    color: '#334155',
+    badgeText: 'X'
+  },
+  douyin: {
+    siteKey: 'douyin.com',
+    siteName: '抖音',
+    domain: 'douyin.com',
+    homeUrl: 'https://www.douyin.com/',
+    color: '#14B8A6',
+    badgeText: 'DY'
+  },
+  xiaohongshu: {
+    siteKey: 'xiaohongshu.com',
+    siteName: '小红书',
+    domain: 'xiaohongshu.com',
+    homeUrl: 'https://www.xiaohongshu.com/',
+    color: '#F43F5E',
+    badgeText: '小红书'
+  },
+  tiktok: {
+    siteKey: 'tiktok.com',
+    siteName: 'TikTok',
+    domain: 'tiktok.com',
+    homeUrl: 'https://www.tiktok.com/',
+    color: '#F59E0B',
+    badgeText: 'TT'
+  }
+};
+
+const KNOWN_SITE_FAMILY_BRANDS: Array<{
+  pattern: RegExp;
+  preset: SiteBrandPreset;
+}> = [
+  {
+    pattern: /^(?:[^.]+\.)*pornhub\.[a-z0-9-]+$/i,
+    preset: {
+      siteKey: 'pornhub.com',
+      siteName: 'PornHub',
+      domain: 'pornhub.com',
+      homeUrl: 'https://www.pornhub.com/',
+      color: '#EA580C',
+      badgeText: 'PHUB'
+    }
+  },
+  {
+    pattern: /^(?:[^.]+\.)*xvideos\d*\.[a-z0-9-]+$/i,
+    preset: {
+      siteKey: 'xvideos.com',
+      siteName: 'XVideos',
+      domain: 'xvideos.com',
+      homeUrl: 'https://www.xvideos.com/',
+      color: '#DC2626',
+      badgeText: 'XVID'
+    }
+  },
+  {
+    pattern: /^(?:[^.]+\.)*(?:xhamster\d*\.[a-z0-9-]+|xhaccess\.com)$/i,
+    preset: {
+      siteKey: 'xhamster.com',
+      siteName: 'XHamster',
+      domain: 'xhamster.com',
+      homeUrl: 'https://xhamster.com/',
+      color: '#D97706',
+      badgeText: 'XHAM'
+    }
+  },
+  {
+    pattern: /^(?:[^.]+\.)*xnxx\d*\.[a-z0-9-]+$/i,
+    preset: {
+      siteKey: 'xnxx.com',
+      siteName: 'XNXX',
+      domain: 'xnxx.com',
+      homeUrl: 'https://www.xnxx.com/',
+      color: '#2563EB',
+      badgeText: 'XNXX'
+    }
+  },
+  {
+    pattern: /^(?:[^.]+\.)*spankbang\.[a-z0-9-]+$/i,
+    preset: {
+      siteKey: 'spankbang.com',
+      siteName: 'SpankBang',
+      domain: 'spankbang.com',
+      homeUrl: 'https://spankbang.com/',
+      color: '#7C3AED',
+      badgeText: 'SPBK'
+    }
+  },
+  {
+    pattern: /^(?:[^.]+\.)*missav\.[a-z0-9-]+$/i,
+    preset: {
+      siteKey: 'missav.com',
+      siteName: 'MissAV',
+      domain: 'missav.com',
+      homeUrl: 'https://missav.ws/',
+      color: '#DB2777',
+      badgeText: 'MSAV'
+    }
+  },
+  {
+    pattern: /^(?:[^.]+\.)*vimeo\.com$/i,
+    preset: {
+      siteKey: 'vimeo.com',
+      siteName: 'Vimeo',
+      domain: 'vimeo.com',
+      homeUrl: 'https://vimeo.com/',
+      color: '#0EA5E9',
+      badgeText: 'VIM'
+    }
+  },
+  {
+    pattern: /^(?:[^.]+\.)*twitch\.tv$/i,
+    preset: {
+      siteKey: 'twitch.tv',
+      siteName: 'Twitch',
+      domain: 'twitch.tv',
+      homeUrl: 'https://www.twitch.tv/',
+      color: '#A855F7',
+      badgeText: 'TWC'
+    }
+  },
+  {
+    pattern: /^(?:[^.]+\.)*instagram\.com$/i,
+    preset: {
+      siteKey: 'instagram.com',
+      siteName: 'Instagram',
+      domain: 'instagram.com',
+      homeUrl: 'https://www.instagram.com/',
+      color: '#EC4899',
+      badgeText: 'INS'
+    }
+  },
+  {
+    pattern: /^(?:[^.]+\.)*(?:dailymotion\.com|dai\.ly)$/i,
+    preset: {
+      siteKey: 'dailymotion.com',
+      siteName: 'Dailymotion',
+      domain: 'dailymotion.com',
+      homeUrl: 'https://www.dailymotion.com/',
+      color: '#3B82F6',
+      badgeText: 'DM'
+    }
+  },
+  {
+    pattern: /^(?:[^.]+\.)*(?:reddit\.com|redd\.it)$/i,
+    preset: {
+      siteKey: 'reddit.com',
+      siteName: 'Reddit',
+      domain: 'reddit.com',
+      homeUrl: 'https://www.reddit.com/',
+      color: '#EA580C',
+      badgeText: 'RDDT'
+    }
+  },
+  {
+    pattern: /^(?:[^.]+\.)*(?:weibo\.com|weibo\.cn)$/i,
+    preset: {
+      siteKey: 'weibo.com',
+      siteName: 'Weibo',
+      domain: 'weibo.com',
+      homeUrl: 'https://weibo.com/',
+      color: '#E11D48',
+      badgeText: 'WEIB'
+    }
+  }
+];
+
+function extractRegistrableDomain(hostname: string): string {
+  const cleanHost = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  const parts = cleanHost.split('.').filter(Boolean);
+  if (parts.length <= 2) {
+    return cleanHost;
+  }
+  const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+  if (SECOND_LEVEL_PUBLIC_SUFFIXES.has(lastTwo) && parts.length >= 3) {
+    return `${parts[parts.length - 3]}.${lastTwo}`;
+  }
+  return lastTwo;
+}
+
+function pickPaletteColorForKey(siteKey: string): string {
+  let hash = 0;
+  for (let i = 0; i < siteKey.length; i += 1) {
+    hash = (hash * 31 + siteKey.charCodeAt(i)) >>> 0;
+  }
+  return FOLDER_FALLBACK_PALETTE[hash % FOLDER_FALLBACK_PALETTE.length]!;
+}
+
+function makeDefaultBadgeText(siteName: string): string {
+  const ascii = siteName.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  if (ascii.length >= 2) {
+    return ascii.slice(0, 4);
+  }
+  const compact = siteName.trim();
+  return compact.slice(0, 3).toUpperCase() || 'WEB';
+}
+
+/**
+ * Extracts HTTP(S) URLs from raw text, also tolerating bare domain inputs like `pornhub.com`
+ * or `bilibili.com/video/BV1xx` when entered directly in bookmark/address inputs.
+ */
+export function normalizeLooseUrlInput(rawInput: string): string[] {
+  const extracted = extractUrlsFromText(rawInput);
+  if (extracted.length > 0) {
+    return extracted;
+  }
+
+  const trimmed = (rawInput ?? '').trim();
+  if (!trimmed || /\s/.test(trimmed)) {
+    return [];
+  }
+
+  const candidate = cleanExtractedUrl(trimmed);
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+(?:[/?#].*)?$/i.test(candidate)) {
+    return [];
+  }
+
+  try {
+    const parsed = new URL(`https://${candidate}`);
+    if (isDisallowedLocalHost(parsed.hostname)) {
+      return [];
+    }
+    return [parsed.toString()];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Canonicalizes any valid public HTTP(S) URL into a stable site folder grouping key,
+ * display name, homepage URL, color, and circular badge text.
+ */
+export function resolveSiteGroupingFromUrl(
+  rawUrl: string,
+  siteNameHint?: string
+): SiteGroupingInfo | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    const rawHost = parsed.hostname.toLowerCase();
+    if (isDisallowedLocalHost(rawHost)) {
+      return null;
+    }
+
+    const platform = detectPlatformFromUrl(parsed.toString());
+    if (!platform) {
+      return null;
+    }
+
+    if (platform !== 'other') {
+      const preset = CORE_PLATFORM_BRANDS[platform];
+      return {
+        ...preset,
+        platform
+      };
+    }
+
+    for (const family of KNOWN_SITE_FAMILY_BRANDS) {
+      if (family.pattern.test(rawHost)) {
+        const homeUrl =
+          family.preset.siteKey === 'missav.com'
+            ? `${parsed.protocol}//${rawHost}/`
+            : family.preset.homeUrl;
+        return {
+          ...family.preset,
+          homeUrl,
+          platform: 'other'
+        };
+      }
+    }
+
+    const registrableDomain = extractRegistrableDomain(rawHost);
+    const derivedName =
+      siteNameHint?.trim() || resolveSiteNameFromUrl(parsed.toString()) || registrableDomain;
+    return {
+      siteKey: registrableDomain,
+      siteName: derivedName,
+      domain: registrableDomain,
+      homeUrl: `${parsed.protocol}//${rawHost}/`,
+      platform: 'other',
+      color: pickPaletteColorForKey(registrableDomain),
+      badgeText: makeDefaultBadgeText(derivedName)
+    };
+  } catch {
+    return null;
+  }
+}

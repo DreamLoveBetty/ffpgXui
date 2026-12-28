@@ -10,14 +10,23 @@ import {
   type ValidateDownloadPathPayload
 } from '../../shared/ipc';
 import type {
+  AddSiteBookmarkResult,
   DownloadEngineStatus,
   DownloadPlatform,
   DownloadProbeResult,
   DownloadStartRequest,
   DownloadTaskRecord,
-  PlatformAuthState
+  InlineBrowserState,
+  PlatformAuthState,
+  SiteBookmarksSnapshot
 } from '../../shared/types';
-import { DownloadPlatformSchema } from '../../shared/schemas';
+import {
+  AddSiteBookmarkInputSchema,
+  DownloadPlatformSchema,
+  InlineBrowserBoundsSchema,
+  RenameBookmarkFolderSchema
+} from '../../shared/schemas';
+import { InlineBrowserManager } from '../download/inlineBrowserManager';
 import { createErrorInfo, toErrorInfo } from '../ffmpeg/errorTranslator';
 import { getSharedMediaRuntime, type MediaRuntime } from '../media/mediaRuntime';
 import type { IpcContext, IpcRegistrar, IpcRouter } from './index';
@@ -44,6 +53,25 @@ function parsePlatformOrThrow(value: unknown): DownloadPlatform {
  */
 export function createDownloadIpcRegistrar(deps: DownloadIpcDeps): IpcRegistrar {
   return async (router: IpcRouter, context: IpcContext) => {
+    let browserManager: InlineBrowserManager | null = null;
+    const ensureBrowserManager = async (): Promise<InlineBrowserManager> => {
+      if (!browserManager) {
+        const runtime = await deps.getRuntime(context);
+        browserManager = new InlineBrowserManager({
+          getMainWindow: () => context.getMainWindow(),
+          getSettings: () => runtime.settingsStore.get(),
+          bookmarkManager: runtime.siteBookmarkManager,
+          onStateChanged: (state) => {
+            context.emitToRenderer(IpcChannels.DOWNLOAD_BROWSER_STATE, state);
+          }
+        });
+        context.registerCleanup(() => {
+          browserManager?.dispose();
+          browserManager = null;
+        });
+      }
+      return browserManager;
+    };
     router.handle(
       IpcChannels.DOWNLOAD_GET_ENGINE_STATUS,
       async (_event, forceRefresh = false): Promise<IpcResult<DownloadEngineStatus>> => {
@@ -326,6 +354,224 @@ export function createDownloadIpcRegistrar(deps: DownloadIpcDeps): IpcRegistrar 
           return okResult(await runtime.cookieSessionManager.logoutPlatform(platform));
         } catch (err) {
           return errResult(toErrorInfo(err, 'DOWNLOAD_LOGOUT_FAILED', '退出平台登录态失败'));
+        }
+      }
+    );
+
+    // Site Bookmarks ("one folder per site")
+    router.handle(
+      IpcChannels.DOWNLOAD_BOOKMARKS_GET,
+      async (): Promise<IpcResult<SiteBookmarksSnapshot>> => {
+        try {
+          const runtime = await deps.getRuntime(context);
+          return okResult(await runtime.siteBookmarkManager.getSnapshot());
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BOOKMARKS_LOAD_FAILED', '加载站点收藏失败'));
+        }
+      }
+    );
+
+    router.handle(
+      IpcChannels.DOWNLOAD_BOOKMARKS_ADD,
+      async (_event, rawPayload: unknown): Promise<IpcResult<AddSiteBookmarkResult>> => {
+        try {
+          const parsed = AddSiteBookmarkInputSchema.safeParse(rawPayload);
+          if (!parsed.success) {
+            throw createErrorInfo(
+              'BOOKMARK_INVALID_INPUT',
+              '收藏链接格式无效',
+              '请输入有效的站点或视频页面网址。'
+            );
+          }
+          const runtime = await deps.getRuntime(context);
+          return okResult(await runtime.siteBookmarkManager.addBookmark(parsed.data));
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BOOKMARK_ADD_FAILED', '添加站点收藏失败'));
+        }
+      }
+    );
+
+    router.handle(
+      IpcChannels.DOWNLOAD_BOOKMARKS_RENAME_FOLDER,
+      async (_event, rawPayload: unknown): Promise<IpcResult<SiteBookmarksSnapshot>> => {
+        try {
+          const parsed = RenameBookmarkFolderSchema.safeParse(rawPayload);
+          if (!parsed.success) {
+            throw createErrorInfo('BOOKMARK_INVALID_NAME', '文件夹名称或颜色格式无效');
+          }
+          const runtime = await deps.getRuntime(context);
+          return okResult(await runtime.siteBookmarkManager.renameFolder(parsed.data));
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BOOKMARK_RENAME_FAILED', '重命名站点文件夹失败'));
+        }
+      }
+    );
+
+    router.handle(
+      IpcChannels.DOWNLOAD_BOOKMARKS_REMOVE_FOLDER,
+      async (_event, siteKey: string): Promise<IpcResult<SiteBookmarksSnapshot>> => {
+        try {
+          const runtime = await deps.getRuntime(context);
+          return okResult(await runtime.siteBookmarkManager.removeFolder(String(siteKey ?? '')));
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BOOKMARK_REMOVE_FOLDER_FAILED', '删除站点文件夹失败'));
+        }
+      }
+    );
+
+    router.handle(
+      IpcChannels.DOWNLOAD_BOOKMARKS_REMOVE_PAGE,
+      async (
+        _event,
+        payload: { siteKey: string; pageId: string }
+      ): Promise<IpcResult<SiteBookmarksSnapshot>> => {
+        try {
+          const runtime = await deps.getRuntime(context);
+          return okResult(
+            await runtime.siteBookmarkManager.removePage(
+              String(payload?.siteKey ?? ''),
+              String(payload?.pageId ?? '')
+            )
+          );
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BOOKMARK_REMOVE_PAGE_FAILED', '移除收藏页面失败'));
+        }
+      }
+    );
+
+    router.handle(
+      IpcChannels.DOWNLOAD_BOOKMARKS_MUTE_PROMPT,
+      async (_event, siteKey: string): Promise<IpcResult<SiteBookmarksSnapshot>> => {
+        try {
+          const runtime = await deps.getRuntime(context);
+          return okResult(await runtime.siteBookmarkManager.mutePrompt(String(siteKey ?? '')));
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BOOKMARK_MUTE_FAILED', '更新站点提示偏好失败'));
+        }
+      }
+    );
+
+    // Inline WebContentsView Browser
+    router.handle(
+      IpcChannels.DOWNLOAD_BROWSER_GET_STATE,
+      async (): Promise<IpcResult<InlineBrowserState>> => {
+        try {
+          const mgr = await ensureBrowserManager();
+          return okResult(mgr.getState());
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BROWSER_STATE_FAILED', '获取内置浏览器状态失败'));
+        }
+      }
+    );
+
+    router.handle(
+      IpcChannels.DOWNLOAD_BROWSER_OPEN,
+      async (_event, url: string): Promise<IpcResult<InlineBrowserState>> => {
+        try {
+          const mgr = await ensureBrowserManager();
+          return okResult(await mgr.open(String(url ?? '')));
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BROWSER_OPEN_FAILED', '打开内置浏览器失败'));
+        }
+      }
+    );
+
+    router.handle(
+      IpcChannels.DOWNLOAD_BROWSER_NAVIGATE,
+      async (_event, url: string): Promise<IpcResult<InlineBrowserState>> => {
+        try {
+          const mgr = await ensureBrowserManager();
+          return okResult(await mgr.navigate(String(url ?? '')));
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BROWSER_NAVIGATE_FAILED', '内置浏览器跳转失败'));
+        }
+      }
+    );
+
+    router.handle(
+      IpcChannels.DOWNLOAD_BROWSER_BACK,
+      async (): Promise<IpcResult<InlineBrowserState>> => {
+        try {
+          const mgr = await ensureBrowserManager();
+          return okResult(mgr.goBack());
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BROWSER_NAV_FAILED', '浏览器后退失败'));
+        }
+      }
+    );
+
+    router.handle(
+      IpcChannels.DOWNLOAD_BROWSER_FORWARD,
+      async (): Promise<IpcResult<InlineBrowserState>> => {
+        try {
+          const mgr = await ensureBrowserManager();
+          return okResult(mgr.goForward());
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BROWSER_NAV_FAILED', '浏览器前进失败'));
+        }
+      }
+    );
+
+    router.handle(
+      IpcChannels.DOWNLOAD_BROWSER_RELOAD,
+      async (): Promise<IpcResult<InlineBrowserState>> => {
+        try {
+          const mgr = await ensureBrowserManager();
+          return okResult(mgr.reload());
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BROWSER_RELOAD_FAILED', '浏览器刷新失败'));
+        }
+      }
+    );
+
+    router.handle(
+      IpcChannels.DOWNLOAD_BROWSER_SET_BOUNDS,
+      async (_event, rawBounds: unknown): Promise<IpcResult<InlineBrowserState>> => {
+        try {
+          const parsed = InlineBrowserBoundsSchema.safeParse(rawBounds);
+          if (!parsed.success) {
+            throw createErrorInfo('BROWSER_INVALID_BOUNDS', '浏览器视图区域参数无效');
+          }
+          const mgr = await ensureBrowserManager();
+          return okResult(mgr.setBounds(parsed.data));
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BROWSER_BOUNDS_FAILED', '调整内置浏览器视图区域失败'));
+        }
+      }
+    );
+
+    router.handle(
+      IpcChannels.DOWNLOAD_BROWSER_POPOUT,
+      async (_event, url?: string): Promise<IpcResult<InlineBrowserState>> => {
+        try {
+          const mgr = await ensureBrowserManager();
+          return okResult(await mgr.popoutWindow(typeof url === 'string' ? url : undefined));
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BROWSER_POPOUT_FAILED', '打开独立浏览窗口失败'));
+        }
+      }
+    );
+
+    router.handle(
+      IpcChannels.DOWNLOAD_BROWSER_BOOKMARK_CURRENT,
+      async (): Promise<IpcResult<AddSiteBookmarkResult>> => {
+        try {
+          const mgr = await ensureBrowserManager();
+          return okResult(await mgr.bookmarkCurrentPage());
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BROWSER_BOOKMARK_FAILED', '收藏当前网页失败'));
+        }
+      }
+    );
+
+    router.handle(
+      IpcChannels.DOWNLOAD_BROWSER_CLOSE,
+      async (): Promise<IpcResult<InlineBrowserState>> => {
+        try {
+          const mgr = await ensureBrowserManager();
+          return okResult(mgr.close());
+        } catch (err) {
+          return errResult(toErrorInfo(err, 'BROWSER_CLOSE_FAILED', '关闭内置浏览器失败'));
         }
       }
     );

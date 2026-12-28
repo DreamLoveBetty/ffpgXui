@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -419,37 +420,63 @@ export class CookieSessionManager {
   }
 
   /**
-   * Returns a readable Netscape `cookies.txt` path ONLY if the platform is authenticated.
-   * Returns `null` when unauthenticated so public downloads run in guest-first mode.
+   * Returns a readable Netscape `cookies.txt` path when the platform is authenticated,
+   * OR when the user has an active session in the built-in browser partition for `targetUrl`.
+   * Returns `null` when no cookies exist so public downloads remain guest-first.
    */
-  async exportCookiesForTask(platform: DownloadPlatform): Promise<string | null> {
+  async exportCookiesForTask(
+    platform: DownloadPlatform,
+    targetUrl?: string
+  ): Promise<string | null> {
     if (!this.authMap) {
       await this.load();
     }
 
     const record = this.authMap![platform];
-    if (!record.loggedIn) {
-      return null;
-    }
-
-    if (record.authSource === 'cookies-file') {
+    if (record.loggedIn && record.authSource === 'cookies-file') {
       if (record.cookiesFilePath && existsSync(record.cookiesFilePath)) {
         return record.cookiesFilePath;
       }
       return null;
     }
 
-    // Export fresh cookies from the isolated Electron partition session
+    // Export fresh cookies from the isolated Electron partition session (shared with InlineBrowser)
     try {
       const { session: electronSession } = await import('electron');
       const partitionSession = electronSession.fromPartition(PLATFORM_META[platform].partitionName);
+
+      if (platform === 'other') {
+        if (!targetUrl) {
+          return null;
+        }
+        const urlCookies = await partitionSession.cookies.get({ url: targetUrl });
+        if (urlCookies.length === 0) {
+          return null;
+        }
+        const hostHash = createHash('sha1').update(targetUrl).digest('hex').slice(0, 10);
+        return this.writeNamedTempCookiesFile(`other_${hostHash}.txt`, urlCookies);
+      }
+
       const allCookies = await partitionSession.cookies.get({});
       const relevant = filterCookiesForPlatform(platform, allCookies);
       if (relevant.length === 0) {
         return null;
       }
+
+      if (!record.loggedIn) {
+        const hasAuth = hasPlatformAuthCookies(platform, relevant);
+        const hasGuest = hasPlatformGuestCookies(platform, relevant);
+        if (!hasAuth && !hasGuest) {
+          return null;
+        }
+        await this.recordSessionLogin(platform, relevant.length);
+      }
+
       return this.writeTempCookiesFile(platform, relevant);
     } catch {
+      if (!record.loggedIn) {
+        return null;
+      }
       // Fallback to cached exported temp cookie file if present (e.g. non-Electron test harness)
       const cachedPath = join(this.tempCookiesDir, `${platform}.txt`);
       return existsSync(cachedPath) ? cachedPath : null;
@@ -485,8 +512,15 @@ export class CookieSessionManager {
     platform: DownloadPlatform,
     cookies: NetscapeCookieInput[]
   ): Promise<string> {
+    return this.writeNamedTempCookiesFile(`${platform}.txt`, cookies);
+  }
+
+  private async writeNamedTempCookiesFile(
+    fileName: string,
+    cookies: NetscapeCookieInput[]
+  ): Promise<string> {
     await mkdir(this.tempCookiesDir, { recursive: true });
-    const filePath = join(this.tempCookiesDir, `${platform}.txt`);
+    const filePath = join(this.tempCookiesDir, fileName);
     const content = formatNetscapeCookies(cookies);
     await writeFile(filePath, content, 'utf8');
     if (process.platform !== 'win32') {

@@ -1,4 +1,6 @@
 import type {
+  AddSiteBookmarkInput,
+  AddSiteBookmarkResult,
   AppSettings,
   BatchTaskState,
   BinaryStatus,
@@ -12,6 +14,8 @@ import type {
   ErrorInfo,
   HotUpdateStatus,
   HwAccelCapabilities,
+  InlineBrowserBounds,
+  InlineBrowserState,
   JobProgressEvent,
   JobSpec,
   MediaInfo,
@@ -19,6 +23,7 @@ import type {
   Preset,
   ProjectFileV1,
   ProxyState,
+  SiteBookmarksSnapshot,
   SubtitleParseResponse,
   ThumbnailStripRequest,
   ThumbnailStripResult,
@@ -129,7 +134,25 @@ export const IpcChannels = {
   DOWNLOAD_IMPORT_COOKIES_FILE: 'download:importCookiesFile',
   DOWNLOAD_LOGOUT_PLATFORM: 'download:logoutPlatform',
   DOWNLOAD_PROGRESS: 'download:progress',
-  DOWNLOAD_AUTH_UPDATED: 'download:authUpdated'
+  DOWNLOAD_AUTH_UPDATED: 'download:authUpdated',
+  DOWNLOAD_BOOKMARKS_GET: 'download:bookmarks:get',
+  DOWNLOAD_BOOKMARKS_ADD: 'download:bookmarks:add',
+  DOWNLOAD_BOOKMARKS_RENAME_FOLDER: 'download:bookmarks:renameFolder',
+  DOWNLOAD_BOOKMARKS_REMOVE_FOLDER: 'download:bookmarks:removeFolder',
+  DOWNLOAD_BOOKMARKS_REMOVE_PAGE: 'download:bookmarks:removePage',
+  DOWNLOAD_BOOKMARKS_MUTE_PROMPT: 'download:bookmarks:mutePrompt',
+  DOWNLOAD_BOOKMARKS_UPDATED: 'download:bookmarks:updated',
+  DOWNLOAD_BROWSER_GET_STATE: 'download:browser:getState',
+  DOWNLOAD_BROWSER_OPEN: 'download:browser:open',
+  DOWNLOAD_BROWSER_NAVIGATE: 'download:browser:navigate',
+  DOWNLOAD_BROWSER_BACK: 'download:browser:back',
+  DOWNLOAD_BROWSER_FORWARD: 'download:browser:forward',
+  DOWNLOAD_BROWSER_RELOAD: 'download:browser:reload',
+  DOWNLOAD_BROWSER_SET_BOUNDS: 'download:browser:setBounds',
+  DOWNLOAD_BROWSER_POPOUT: 'download:browser:popout',
+  DOWNLOAD_BROWSER_BOOKMARK_CURRENT: 'download:browser:bookmarkCurrent',
+  DOWNLOAD_BROWSER_CLOSE: 'download:browser:close',
+  DOWNLOAD_BROWSER_STATE: 'download:browser:state'
 } as const;
 
 export type IpcChannelName = (typeof IpcChannels)[keyof typeof IpcChannels];
@@ -333,6 +356,31 @@ export interface WindowApi {
     onProgress: (listener: (payload: DownloadProgressPayload) => void) => () => void;
     onAuthUpdated: (listener: (states: PlatformAuthState[]) => void) => () => void;
     onYtDlpUpdateProgress: (listener: (progress: YtDlpUpdateProgress) => void) => () => void;
+    getBookmarks: () => Promise<IpcResult<SiteBookmarksSnapshot>>;
+    addBookmark: (input: AddSiteBookmarkInput) => Promise<IpcResult<AddSiteBookmarkResult>>;
+    renameBookmarkFolder: (payload: {
+      siteKey: string;
+      siteName: string;
+      color?: string;
+    }) => Promise<IpcResult<SiteBookmarksSnapshot>>;
+    removeBookmarkFolder: (siteKey: string) => Promise<IpcResult<SiteBookmarksSnapshot>>;
+    removeBookmarkPage: (payload: {
+      siteKey: string;
+      pageId: string;
+    }) => Promise<IpcResult<SiteBookmarksSnapshot>>;
+    muteBookmarkPrompt: (siteKey: string) => Promise<IpcResult<SiteBookmarksSnapshot>>;
+    onBookmarksUpdated: (listener: (snapshot: SiteBookmarksSnapshot) => void) => () => void;
+    getBrowserState: () => Promise<IpcResult<InlineBrowserState>>;
+    openBrowser: (url: string) => Promise<IpcResult<InlineBrowserState>>;
+    navigateBrowser: (url: string) => Promise<IpcResult<InlineBrowserState>>;
+    goBackBrowser: () => Promise<IpcResult<InlineBrowserState>>;
+    goForwardBrowser: () => Promise<IpcResult<InlineBrowserState>>;
+    reloadBrowser: () => Promise<IpcResult<InlineBrowserState>>;
+    setBrowserBounds: (bounds: InlineBrowserBounds) => Promise<IpcResult<InlineBrowserState>>;
+    popoutBrowser: (url?: string) => Promise<IpcResult<InlineBrowserState>>;
+    bookmarkCurrentBrowserPage: () => Promise<IpcResult<AddSiteBookmarkResult>>;
+    closeBrowser: () => Promise<IpcResult<InlineBrowserState>>;
+    onBrowserStateUpdated: (listener: (state: InlineBrowserState) => void) => () => void;
   };
   updater: {
     getStatus: () => Promise<IpcResult<HotUpdateStatus>>;

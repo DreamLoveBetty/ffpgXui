@@ -7,13 +7,16 @@ import {
   FolderOpen,
   Globe,
   KeyRound,
+  ListVideo,
   Loader2,
   Lock,
   LogOut,
+  Plus,
   Search,
   Settings,
   ShieldCheck,
   Sparkles,
+  Star,
   Subtitles,
   Upload,
   Video,
@@ -25,6 +28,13 @@ import type {
   DownloadTaskRecord
 } from '@shared/types';
 import { DownloadTaskCard } from '@renderer/components/Download/DownloadTaskCard';
+import { InlineBrowserPanel } from '@renderer/components/Download/InlineBrowserPanel';
+import { SiteBookmarkPageCard } from '@renderer/components/Download/SiteBookmarkPageCard';
+import { SiteFolderPocketCard } from '@renderer/components/Download/SiteFolderPocketCard';
+import {
+  MiniFolderGlyph,
+  SiteFolderSidebar
+} from '@renderer/components/Download/SiteFolderSidebar';
 import { useDownloadStore, type DownloadStatusFilter } from '@renderer/stores/useDownloadStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import {
@@ -32,7 +42,9 @@ import {
   PLATFORM_ORDER,
   PLATFORM_UI_MAP,
   QUALITY_PRESET_OPTIONS,
-  extractClientUrlsWithPlatform
+  extractClientUrlsWithPlatform,
+  normalizeClientBookmarkUrl,
+  resolveClientSiteKey
 } from '@renderer/utils/downloadHelpers';
 import {
   formatBytes,
@@ -74,6 +86,13 @@ export function OnlineDownloadView() {
   const isStarting = useDownloadStore((s) => s.isStarting);
   const loggingInPlatform = useDownloadStore((s) => s.loggingInPlatform);
   const isAccountModalOpen = useDownloadStore((s) => s.isAccountModalOpen);
+  const subView = useDownloadStore((s) => s.subView);
+  const bookmarks = useDownloadStore((s) => s.bookmarks);
+  const selectedFolderSiteKey = useDownloadStore((s) => s.selectedFolderSiteKey);
+  const folderSearchQuery = useDownloadStore((s) => s.folderSearchQuery);
+  const pendingBookmarkPromptTask = useDownloadStore((s) => s.pendingBookmarkPromptTask);
+  const browserState = useDownloadStore((s) => s.browserState);
+  const isAddingBookmark = useDownloadStore((s) => s.isAddingBookmark);
 
   const setRawUrlInput = useDownloadStore((s) => s.setRawUrlInput);
   const setQualityPreset = useDownloadStore((s) => s.setQualityPreset);
@@ -83,6 +102,9 @@ export function OnlineDownloadView() {
   const setStatusFilter = useDownloadStore((s) => s.setStatusFilter);
   const setSearchQuery = useDownloadStore((s) => s.setSearchQuery);
   const setAccountModalOpen = useDownloadStore((s) => s.setAccountModalOpen);
+  const setSubView = useDownloadStore((s) => s.setSubView);
+  const selectBookmarkFolder = useDownloadStore((s) => s.selectBookmarkFolder);
+  const setFolderSearchQuery = useDownloadStore((s) => s.setFolderSearchQuery);
   const clearProbe = useDownloadStore((s) => s.clearProbe);
   const probeUrl = useDownloadStore((s) => s.probeUrl);
   const startDownload = useDownloadStore((s) => s.startDownload);
@@ -94,9 +116,21 @@ export function OnlineDownloadView() {
   const openLoginWindow = useDownloadStore((s) => s.openLoginWindow);
   const importCookiesFile = useDownloadStore((s) => s.importCookiesFile);
   const logoutPlatform = useDownloadStore((s) => s.logoutPlatform);
+  const addBookmark = useDownloadStore((s) => s.addBookmark);
+  const bookmarkTask = useDownloadStore((s) => s.bookmarkTask);
+  const acceptBookmarkPrompt = useDownloadStore((s) => s.acceptBookmarkPrompt);
+  const dismissBookmarkPrompt = useDownloadStore((s) => s.dismissBookmarkPrompt);
+  const renameBookmarkFolder = useDownloadStore((s) => s.renameBookmarkFolder);
+  const removeBookmarkFolder = useDownloadStore((s) => s.removeBookmarkFolder);
+  const removeBookmarkPage = useDownloadStore((s) => s.removeBookmarkPage);
+  const openInInlineBrowser = useDownloadStore((s) => s.openInInlineBrowser);
 
   const [expandedStderrId, setExpandedStderrId] = useState<string | null>(null);
   const [failedProbeThumbUrl, setFailedProbeThumbUrl] = useState<string | null>(null);
+  const [bookmarkUrlInput, setBookmarkUrlInput] = useState('');
+  const [showFolderAddInput, setShowFolderAddInput] = useState(false);
+  const [folderAddUrl, setFolderAddUrl] = useState('');
+  const [browserSidebarVisible, setBrowserSidebarVisible] = useState(true);
 
   const revealLabel = getRevealInFolderLabel(platform, 'show');
   const detectedUrls = useMemo(() => extractClientUrlsWithPlatform(rawUrlInput), [rawUrlInput]);
@@ -127,6 +161,57 @@ export function OnlineDownloadView() {
     () => authStates.filter((s) => s.loggedIn).length,
     [authStates]
   );
+
+  const totalBookmarkedPages = useMemo(
+    () => bookmarks.folders.reduce((sum, folder) => sum + folder.pages.length, 0),
+    [bookmarks.folders]
+  );
+
+  const bookmarkedNormalizedUrls = useMemo(() => {
+    const set = new Set<string>();
+    for (const folder of bookmarks.folders) {
+      for (const page of folder.pages) {
+        set.add(page.normalizedUrl);
+      }
+    }
+    return set;
+  }, [bookmarks.folders]);
+
+  const completedOutputByUrl = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const task of tasks) {
+      if (task.status === 'completed' && task.outputPath) {
+        map.set(normalizeClientBookmarkUrl(task.normalizedUrl || task.sourceUrl), task.outputPath);
+      }
+    }
+    return map;
+  }, [tasks]);
+
+  const activeFolder = useMemo(
+    () =>
+      selectedFolderSiteKey
+        ? bookmarks.folders.find((f) => f.siteKey === selectedFolderSiteKey) ?? null
+        : null,
+    [bookmarks.folders, selectedFolderSiteKey]
+  );
+
+  const filteredFolderPages = useMemo(() => {
+    if (!activeFolder) return [];
+    const q = folderSearchQuery.trim().toLowerCase();
+    if (!q) return activeFolder.pages;
+    return activeFolder.pages.filter((page) => {
+      const hay = `${page.title} ${page.author ?? ''} ${page.url} ${page.resolution ?? ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [activeFolder, folderSearchQuery]);
+
+  const promptSiteInfo = useMemo(() => {
+    if (!pendingBookmarkPromptTask) return null;
+    return resolveClientSiteKey(
+      pendingBookmarkPromptTask.normalizedUrl || pendingBookmarkPromptTask.sourceUrl,
+      pendingBookmarkPromptTask.siteName
+    );
+  }, [pendingBookmarkPromptTask]);
 
   const filteredTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -202,76 +287,499 @@ export function OnlineDownloadView() {
     setSelectedFormatId(formatId);
   };
 
+  const handleQuickAddBookmark = async () => {
+    const trimmed = bookmarkUrlInput.trim();
+    if (!trimmed) return;
+    const ok = await addBookmark({ rawInput: trimmed });
+    if (ok) {
+      setBookmarkUrlInput('');
+    }
+  };
+
+  const handlePasteBookmarkClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text.trim()) {
+        setBookmarkUrlInput(text.trim());
+      } else {
+        showToast({ type: 'info', title: '剪贴板为空' });
+      }
+    } catch {
+      showToast({
+        type: 'info',
+        title: '请在收藏网址框内使用快捷键粘贴（⌘V / Ctrl+V）'
+      });
+    }
+  };
+
+  const handleAddPageInsideFolder = async () => {
+    const trimmed = folderAddUrl.trim();
+    if (!trimmed) return;
+    const ok = await addBookmark({ rawInput: trimmed });
+    if (ok) {
+      setFolderAddUrl('');
+      setShowFolderAddInput(false);
+    }
+  };
+
+  const handleOpenBrowserTab = () => {
+    if (browserState.isOpen && browserState.url) {
+      setSubView('browser');
+      return;
+    }
+    if (activeFolder) {
+      void openInInlineBrowser(activeFolder.homeUrl);
+      return;
+    }
+    if (bookmarks.folders[0]) {
+      void openInInlineBrowser(bookmarks.folders[0].homeUrl);
+      return;
+    }
+    setSubView('browser');
+  };
+
+  const isExpandedBookmarksThreeColumn = subView === 'bookmarks' && Boolean(activeFolder);
+  const isBrowserView = subView === 'browser';
+
+  const renderSmartPromptBanner = () => {
+    if (!pendingBookmarkPromptTask || !promptSiteInfo) return null;
+    return (
+      <div
+        role="region"
+        aria-label="下载完成站点收藏提示"
+        className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-amber-500/25 bg-amber-500/[0.09] px-4 py-2 text-[11px] text-amber-950 dark:text-amber-100"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+          <span className="truncate font-medium">
+            刚下载完来自「{promptSiteInfo.siteName} ({promptSiteInfo.siteKey})」的视频，是否将该站点加入收藏文件夹？
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void acceptBookmarkPrompt()}
+            className="pressable flex items-center gap-1 rounded-full bg-primary px-3 py-1 text-[11px] font-semibold text-on-primary hover:bg-primary-hover"
+          >
+            <Star className="h-3 w-3 fill-current" />
+            <span>加入站点收藏</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void dismissBookmarkPrompt(true)}
+            className="glass-chip pressable rounded-full px-2.5 py-1 text-[10px] font-medium text-ink-3 hover:text-ink"
+          >
+            不再提示
+          </button>
+          <button
+            type="button"
+            aria-label="暂时关闭收藏提示"
+            onClick={() => void dismissBookmarkPrompt(false)}
+            className="rounded-lg p-1 text-ink-muted hover:bg-black/5 hover:text-ink"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderModeSwitcher = () => (
+    <div
+      role="group"
+      aria-label="在线下载视图切换"
+      className="glass-segment-track flex items-center gap-1 rounded-full p-1"
+    >
+      <button
+        type="button"
+        aria-pressed={subView === 'queue'}
+        onClick={() => setSubView('queue')}
+        className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] transition-all ${
+          subView === 'queue'
+            ? 'glass-segment-thumb font-semibold text-ink'
+            : 'font-medium text-ink-3 hover:text-ink'
+        }`}
+      >
+        <ListVideo className="h-3.5 w-3.5" />
+        <span>下载队列</span>
+        <span className="text-[10px] tabular-nums opacity-70">{tasks.length}</span>
+      </button>
+
+      <button
+        type="button"
+        aria-pressed={subView === 'bookmarks'}
+        onClick={() => setSubView('bookmarks')}
+        className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] transition-all ${
+          subView === 'bookmarks'
+            ? 'glass-segment-thumb font-semibold text-ink'
+            : 'font-medium text-ink-3 hover:text-ink'
+        }`}
+      >
+        <Star
+          className={`h-3.5 w-3.5 ${
+            subView === 'bookmarks' ? 'fill-[#EA580C] text-[#EA580C]' : ''
+          }`}
+        />
+        <span>站点收藏</span>
+        {bookmarks.folders.length > 0 && (
+          <span className="text-[10px] tabular-nums opacity-70">
+            {bookmarks.folders.length}站·{totalBookmarkedPages}页
+          </span>
+        )}
+      </button>
+
+      <button
+        type="button"
+        aria-pressed={subView === 'browser'}
+        onClick={handleOpenBrowserTab}
+        className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] transition-all ${
+          subView === 'browser'
+            ? 'glass-segment-thumb font-semibold text-ink'
+            : 'font-medium text-ink-3 hover:text-ink'
+        }`}
+      >
+        <Globe className="h-3.5 w-3.5" />
+        <span>内置浏览器</span>
+        {browserState.isOpen && (
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+        )}
+      </button>
+    </div>
+  );
+
   return (
     <section
       aria-label="在线视频下载工作区"
       className="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5"
     >
-      {/* Top Header */}
-      <div className="glass-panel flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
-        <div className="flex items-center gap-3">
-          <div className="glass-chip flex h-9 w-9 items-center justify-center !rounded-xl text-ink">
-            <CloudDownload className="h-4.5 w-4.5" />
-          </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-[15px] font-bold text-ink">在线视频下载</h1>
-              <span className="glass-chip px-2 py-0.5 text-[10px] font-medium text-ink-3">
-                YouTube · X · B站 · 小红书 · 抖音 · TikTok · 通用站点
-              </span>
+      {/* State 2 (Expanded Folder 3-Column) & State 3 (Built-in Browser) */}
+      {isExpandedBookmarksThreeColumn && activeFolder ? (
+        <div className="flex min-h-0 min-w-0 flex-1 gap-2.5">
+          {/* Middle Column: Categorized Site Folders Drawer */}
+          <SiteFolderSidebar
+            folders={bookmarks.folders}
+            selectedSiteKey={activeFolder.siteKey}
+            browserOpen={browserState.isOpen}
+            onBackToOverview={() => selectBookmarkFolder(null)}
+            onSelectFolder={(key) => selectBookmarkFolder(key)}
+            onQuickAddUrl={(raw) => addBookmark({ rawInput: raw })}
+            onGoToQueue={() => setSubView('queue')}
+            onGoToBrowser={handleOpenBrowserTab}
+          />
+
+          {/* Right Column: Active Folder Header + 4-Cards-Per-Row Detailed Grid */}
+          <div className="glass-panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {/* Folder Header Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line/[0.07] px-4 py-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <MiniFolderGlyph color={activeFolder.color} />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h1 className="truncate text-[15px] font-bold text-ink">
+                      {activeFolder.siteName}
+                    </h1>
+                    <span className="glass-chip rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums text-ink-3">
+                      {activeFolder.pages.length} 个收藏页面
+                    </span>
+                  </div>
+                  <div className="truncate text-[11px] text-ink-muted">{activeFolder.domain}</div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="glass-input flex items-center gap-1.5 rounded-full px-3 py-1">
+                  <Search className="h-3.5 w-3.5 text-ink-subtle" />
+                  <input
+                    type="text"
+                    aria-label="在当前文件夹内搜索"
+                    value={folderSearchQuery}
+                    onChange={(e) => setFolderSearchQuery(e.target.value)}
+                    placeholder="在当前文件夹内搜索..."
+                    className="w-40 bg-transparent text-[11px] text-ink placeholder:text-ink-subtle focus:outline-none"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void openInInlineBrowser(activeFolder.homeUrl)}
+                  className="pressable flex items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-[11px] font-semibold text-on-primary hover:bg-primary-hover"
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  <span>浏览站点首页</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowFolderAddInput((prev) => !prev)}
+                  className="glass-chip pressable flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold text-ink hover:bg-surface"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>添加页面</span>
+                </button>
+              </div>
             </div>
-            <p className="text-[11px] text-ink-muted">
-              支持 6 大核心平台及 PornHub / XVideos / XHamster 等 1,700+ 站点，按平台/站点名自动建子目录归档
-            </p>
+
+            {/* Optional Add-Page Bar Inside Active Folder */}
+            {showFolderAddInput && (
+              <div className="flex items-center gap-2 border-b border-line/[0.07] bg-surface/55 px-4 py-2.5">
+                <input
+                  type="text"
+                  autoFocus
+                  aria-label="添加当前站点页面链接"
+                  value={folderAddUrl}
+                  onChange={(e) => setFolderAddUrl(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleAddPageInsideFolder();
+                    if (e.key === 'Escape') setShowFolderAddInput(false);
+                  }}
+                  placeholder={`粘贴 ${activeFolder.siteName} 或任意视频页链接，自动按站点归类...`}
+                  className="glass-input min-w-0 flex-1 rounded-xl px-3 py-1.5 text-[11px] text-ink placeholder:text-ink-subtle"
+                />
+                <button
+                  type="button"
+                  disabled={isAddingBookmark || !folderAddUrl.trim()}
+                  onClick={() => void handleAddPageInsideFolder()}
+                  className="pressable rounded-full bg-primary px-3.5 py-1.5 text-[11px] font-semibold text-on-primary disabled:opacity-45"
+                >
+                  加入收藏
+                </button>
+                <button
+                  type="button"
+                  aria-label="关闭添加页面输入框"
+                  onClick={() => setShowFolderAddInput(false)}
+                  className="rounded-lg p-1 text-ink-muted hover:bg-fill hover:text-ink"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Right Workspace Scrollable 4-Columns Card Grid */}
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              {filteredFolderPages.length === 0 ? (
+                <div className="flex h-full min-h-[240px] flex-col items-center justify-center rounded-2xl border border-dashed border-line/[0.14] bg-surface/40 p-6 text-center">
+                  <Star className="mb-2 h-8 w-8 text-ink-subtle" />
+                  <div className="text-[13px] font-semibold text-ink">
+                    {folderSearchQuery.trim()
+                      ? '未匹配到相关收藏页面'
+                      : `「${activeFolder.siteName}」文件夹内暂无具体页面`}
+                  </div>
+                  <div className="mt-1 text-[11px] text-ink-muted">
+                    点击右上角「浏览站点首页」在内置浏览器逛站时可随时收藏任意视频页，或点击「添加页面」粘贴链接。
+                  </div>
+                </div>
+              ) : (
+                <div
+                  data-testid="folder-pages-grid"
+                  className="grid grid-cols-2 content-start gap-3.5 lg:grid-cols-4"
+                >
+                  {filteredFolderPages.map((page) => (
+                    <SiteBookmarkPageCard
+                      key={page.id}
+                      folder={activeFolder}
+                      page={page}
+                      downloadedOutputPath={completedOutputByUrl.get(page.normalizedUrl)}
+                      onBrowsePage={(url) => void openInInlineBrowser(url)}
+                      onDownloadPage={(url) => void startDownload({ rawInput: url })}
+                      onImportLocalVideo={(filePath) => void importFilePaths([filePath])}
+                      onRemovePage={(siteKey, pageId) => void removeBookmarkPage(siteKey, pageId)}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Engine Status Pill */}
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="glass-chip pressable flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-medium text-ink-2 hover:text-ink"
-            title="点击前往设置检查或更新 yt-dlp / Deno 内核"
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                engineStatus?.resolved ? 'bg-emerald-500' : 'bg-amber-500'
-              }`}
+      ) : isBrowserView ? (
+        <div className="flex min-h-0 min-w-0 flex-1 gap-2.5">
+          {browserSidebarVisible && bookmarks.folders.length > 0 && (
+            <SiteFolderSidebar
+              folders={bookmarks.folders}
+              selectedSiteKey={browserState.siteKey ?? selectedFolderSiteKey}
+              browserOpen={browserState.isOpen}
+              onBackToOverview={() => {
+                selectBookmarkFolder(null);
+                setSubView('bookmarks');
+              }}
+              onSelectFolder={(siteKey) => {
+                selectBookmarkFolder(siteKey);
+                setSubView('bookmarks');
+              }}
+              onQuickAddUrl={(raw) => addBookmark({ rawInput: raw })}
+              onGoToQueue={() => setSubView('queue')}
+              onGoToBrowser={() => setSubView('browser')}
             />
-            <span>
-              {engineStatus?.resolved
-                ? `yt-dlp ${engineStatus.ytDlpVersion ?? ''}${
-                    engineStatus.jsRuntimeKind !== 'none' ? ` · ${engineStatus.jsRuntimeKind}` : ''
-                  }`
-                : 'yt-dlp 未就绪'}
-            </span>
-          </button>
+          )}
 
-          {/* Proxy Mode Pill */}
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="glass-chip pressable flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-medium text-ink-2 hover:text-ink"
-            title="点击配置下载代理"
-          >
-            <Globe className="h-3.5 w-3.5 text-ink-muted" />
-            <span>{PROXY_MODE_LABELS[settings.downloadProxyMode] ?? '系统代理'}</span>
-          </button>
-
-          {/* Per-Platform Isolated Auth Manager */}
-          <button
-            type="button"
-            onClick={() => setAccountModalOpen(true)}
-            className="glass-chip pressable flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold text-ink hover:bg-surface/90"
-          >
-            <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-            <span>
-              平台账号{loggedInCount > 0 ? ` (${loggedInCount} 已登录)` : '（免登模式）'}
-            </span>
-          </button>
+          <InlineBrowserPanel
+            browserState={browserState}
+            sidebarVisible={browserSidebarVisible}
+            onToggleSidebar={() => setBrowserSidebarVisible((prev) => !prev)}
+            onBackToBookmarks={() => setSubView('bookmarks')}
+          />
         </div>
-      </div>
+      ) : (
+        <>
+          {/* Shared Top Header for Queue View & State 1 Folder Overview */}
+          <div className="glass-panel flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+            <div className="flex items-center gap-3">
+              <div className="glass-chip flex h-9 w-9 items-center justify-center !rounded-xl text-ink">
+                <CloudDownload className="h-4.5 w-4.5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-[15px] font-bold text-ink">在线视频下载</h1>
+                  <span className="glass-chip hidden px-2 py-0.5 text-[10px] font-medium text-ink-3 xl:inline-flex">
+                    YouTube · X · B站 · 小红书 · 抖音 · TikTok · 通用站点
+                  </span>
+                </div>
+                <p className="text-[11px] text-ink-muted">
+                  {subView === 'bookmarks'
+                    ? '按站点文件夹自动归类收藏，点击文件夹展开查看全部页面并内置浏览'
+                    : '支持 6 大核心平台及 PornHub / XVideos / XHamster 等 1,700+ 站点，按平台/站点名自动建子目录归档'}
+                </p>
+              </div>
+            </div>
+
+            {renderModeSwitcher()}
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Engine Status Pill */}
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="glass-chip pressable flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-medium text-ink-2 hover:text-ink"
+                title="点击前往设置检查或更新 yt-dlp / Deno 内核"
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    engineStatus?.resolved ? 'bg-emerald-500' : 'bg-amber-500'
+                  }`}
+                />
+                <span>
+                  {engineStatus?.resolved
+                    ? `yt-dlp ${engineStatus.ytDlpVersion ?? ''}${
+                        engineStatus.jsRuntimeKind !== 'none'
+                          ? ` · ${engineStatus.jsRuntimeKind}`
+                          : ''
+                      }`
+                    : 'yt-dlp 未就绪'}
+                </span>
+              </button>
+
+              {/* Proxy Mode Pill */}
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="glass-chip pressable flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-medium text-ink-2 hover:text-ink"
+                title="点击配置下载代理"
+              >
+                <Globe className="h-3.5 w-3.5 text-ink-muted" />
+                <span>{PROXY_MODE_LABELS[settings.downloadProxyMode] ?? '系统代理'}</span>
+              </button>
+
+              {/* Per-Platform Isolated Auth Manager */}
+              <button
+                type="button"
+                onClick={() => setAccountModalOpen(true)}
+                className="glass-chip pressable flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold text-ink hover:bg-surface/90"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                <span>
+                  平台账号{loggedInCount > 0 ? ` (${loggedInCount} 已登录)` : '（免登模式）'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Non-Blocking Post-Download Smart Bookmark Prompt Banner */}
+          {renderSmartPromptBanner()}
+
+          {subView === 'bookmarks' ? (
+            <>
+              {/* State 1: Compact Quick-Add Bookmark Bar */}
+              <div className="glass-panel flex items-center gap-2 px-4 py-2.5">
+                <div className="glass-composer flex min-w-0 flex-1 items-center gap-2 rounded-xl px-3 py-1.5">
+                  <input
+                    type="text"
+                    aria-label="收藏站点网址输入框"
+                    value={bookmarkUrlInput}
+                    onChange={(e) => setBookmarkUrlInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleQuickAddBookmark();
+                    }}
+                    placeholder="粘贴任意站点首页或视频页链接，自动按主域名归入对应站点文件夹..."
+                    className="min-w-0 flex-1 border-0 bg-transparent text-[12px] text-ink placeholder:text-ink-subtle shadow-none focus:outline-none focus:ring-0"
+                  />
+                  {bookmarkUrlInput.trim() && (
+                    <button
+                      type="button"
+                      aria-label="清空收藏网址输入"
+                      onClick={() => setBookmarkUrlInput('')}
+                      className="rounded-lg p-1 text-ink-muted hover:bg-fill hover:text-ink"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handlePasteBookmarkClipboard()}
+                  className="glass-chip pressable flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[11px] font-medium text-ink-2 hover:text-ink"
+                >
+                  <ClipboardPaste className="h-3.5 w-3.5" />
+                  <span>粘贴</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isAddingBookmark || !bookmarkUrlInput.trim()}
+                  onClick={() => void handleQuickAddBookmark()}
+                  className="pressable flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-primary px-4 text-[11px] font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-45"
+                >
+                  {isAddingBookmark ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="h-3.5 w-3.5" />
+                  )}
+                  <span>添加收藏</span>
+                </button>
+              </div>
+
+              {/* State 1: 5-Columns Tactile Site Folder Pockets Grid */}
+              <div className="glass-panel min-h-0 flex-1 overflow-y-auto p-5">
+                {bookmarks.folders.length === 0 ? (
+                  <div className="flex h-full min-h-[260px] flex-col items-center justify-center rounded-2xl border border-dashed border-line/[0.14] bg-surface/40 p-8 text-center">
+                    <Star className="mb-3 h-9 w-9 text-ink-subtle" />
+                    <div className="text-[14px] font-semibold text-ink">还没有收藏的站点文件夹</div>
+                    <div className="mt-1.5 max-w-md text-[11px] leading-relaxed text-ink-muted">
+                      在上方输入或粘贴任意网站首页/视频页链接，或者下载完任意视频后点击「加入站点收藏」；同一个网站的不同视频页会自动归类到同一个彩色文件夹中，点击即可展开卡片并在内置浏览器中直接浏览与一键下载。
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    data-testid="site-folders-grid"
+                    className="grid grid-cols-2 content-start gap-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
+                  >
+                    {bookmarks.folders.map((folder) => (
+                      <SiteFolderPocketCard
+                        key={folder.siteKey}
+                        folder={folder}
+                        onOpenFolder={(siteKey) => selectBookmarkFolder(siteKey)}
+                        onBrowseHome={(homeUrl) => void openInInlineBrowser(homeUrl)}
+                        onRenameFolder={(siteKey, nextName) =>
+                          void renameBookmarkFolder(siteKey, nextName)
+                        }
+                        onDeleteFolder={(siteKey) => void removeBookmarkFolder(siteKey)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
 
       {/* URL Input & Options Composer */}
       <div className="glass-panel space-y-3 p-4">
@@ -762,12 +1270,20 @@ export function OnlineDownloadView() {
                   onToggleStderr={(id) =>
                     setExpandedStderrId(expandedStderrId === id ? null : id)
                   }
+                  isBookmarked={bookmarkedNormalizedUrls.has(
+                    normalizeClientBookmarkUrl(task.normalizedUrl || task.sourceUrl)
+                  )}
+                  onBookmarkTask={(item) => void bookmarkTask(item)}
                 />
               ))}
             </div>
           )}
         </div>
       </div>
+            </>
+          )}
+        </>
+      )}
 
       {/* Per-Platform Isolated Account & Cookie Modal */}
       {isAccountModalOpen && (

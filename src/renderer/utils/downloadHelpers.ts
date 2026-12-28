@@ -387,3 +387,87 @@ export function extractClientUrlsWithPlatform(rawInput: string): DetectedInputUr
 
   return results;
 }
+
+const CLIENT_CORE_SITE_KEYS: Record<
+  Exclude<DownloadPlatform, 'other'>,
+  { siteKey: string; siteName: string }
+> = {
+  youtube: { siteKey: 'youtube.com', siteName: 'YouTube' },
+  x: { siteKey: 'x.com', siteName: 'X (Twitter)' },
+  bilibili: { siteKey: 'bilibili.com', siteName: '哔哩哔哩' },
+  xiaohongshu: { siteKey: 'xiaohongshu.com', siteName: '小红书' },
+  douyin: { siteKey: 'douyin.com', siteName: '抖音' },
+  tiktok: { siteKey: 'tiktok.com', siteName: 'TikTok' }
+};
+
+const CLIENT_FAMILY_SITE_KEYS: Array<[RegExp, { siteKey: string; siteName: string }]> = [
+  [/^(?:[^.]+\.)*pornhub\.[a-z0-9-]+$/i, { siteKey: 'pornhub.com', siteName: 'PornHub' }],
+  [/^(?:[^.]+\.)*xvideos\d*\.[a-z0-9-]+$/i, { siteKey: 'xvideos.com', siteName: 'XVideos' }],
+  [
+    /^(?:[^.]+\.)*(?:xhamster\d*\.[a-z0-9-]+|xhaccess\.com)$/i,
+    { siteKey: 'xhamster.com', siteName: 'XHamster' }
+  ],
+  [/^(?:[^.]+\.)*xnxx\d*\.[a-z0-9-]+$/i, { siteKey: 'xnxx.com', siteName: 'XNXX' }],
+  [/^(?:[^.]+\.)*spankbang\.[a-z0-9-]+$/i, { siteKey: 'spankbang.com', siteName: 'SpankBang' }],
+  [/^(?:[^.]+\.)*missav\.[a-z0-9-]+$/i, { siteKey: 'missav.com', siteName: 'MissAV' }],
+  [/^(?:[^.]+\.)*vimeo\.com$/i, { siteKey: 'vimeo.com', siteName: 'Vimeo' }],
+  [/^(?:[^.]+\.)*twitch\.tv$/i, { siteKey: 'twitch.tv', siteName: 'Twitch' }],
+  [/^(?:[^.]+\.)*instagram\.com$/i, { siteKey: 'instagram.com', siteName: 'Instagram' }],
+  [
+    /^(?:[^.]+\.)*(?:dailymotion\.com|dai\.ly)$/i,
+    { siteKey: 'dailymotion.com', siteName: 'Dailymotion' }
+  ]
+];
+
+export function resolveClientSiteKey(
+  rawUrl: string,
+  siteNameHint?: string
+): { siteKey: string; siteName: string } | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const rawHost = parsed.hostname.toLowerCase();
+    if (isDisallowedLocalHost(rawHost)) return null;
+
+    const platform = detectClientPlatform(parsed.toString());
+    if (!platform) return null;
+    if (platform !== 'other') {
+      return CLIENT_CORE_SITE_KEYS[platform];
+    }
+
+    for (const [regex, info] of CLIENT_FAMILY_SITE_KEYS) {
+      if (regex.test(rawHost)) {
+        return info;
+      }
+    }
+
+    const parts = rawHost.split('.').filter(Boolean);
+    let siteKey = rawHost;
+    if (parts.length > 2) {
+      const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+      siteKey =
+        CLIENT_PUBLIC_SUFFIXES.has(lastTwo) && parts.length >= 3
+          ? `${parts[parts.length - 3]}.${lastTwo}`
+          : lastTwo;
+    }
+    return {
+      siteKey,
+      siteName: siteNameHint?.trim() || resolveClientSiteName(parsed.toString()) || siteKey
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeClientBookmarkUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    parsed.hash = '';
+    if (parsed.pathname !== '/' && parsed.pathname.endsWith('/')) {
+      parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl.trim();
+  }
+}

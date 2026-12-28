@@ -98,7 +98,30 @@ const api: WindowApi = {
     onProgress: (listener) => subscribe(IpcChannels.DOWNLOAD_PROGRESS, listener),
     onAuthUpdated: (listener) => subscribe(IpcChannels.DOWNLOAD_AUTH_UPDATED, listener),
     onYtDlpUpdateProgress: (listener) =>
-      subscribe(IpcChannels.DOWNLOAD_YTDLP_UPDATE_PROGRESS, listener)
+      subscribe(IpcChannels.DOWNLOAD_YTDLP_UPDATE_PROGRESS, listener),
+    getBookmarks: () => ipcRenderer.invoke(IpcChannels.DOWNLOAD_BOOKMARKS_GET),
+    addBookmark: (input) => ipcRenderer.invoke(IpcChannels.DOWNLOAD_BOOKMARKS_ADD, input),
+    renameBookmarkFolder: (payload) =>
+      ipcRenderer.invoke(IpcChannels.DOWNLOAD_BOOKMARKS_RENAME_FOLDER, payload),
+    removeBookmarkFolder: (siteKey) =>
+      ipcRenderer.invoke(IpcChannels.DOWNLOAD_BOOKMARKS_REMOVE_FOLDER, siteKey),
+    removeBookmarkPage: (payload) =>
+      ipcRenderer.invoke(IpcChannels.DOWNLOAD_BOOKMARKS_REMOVE_PAGE, payload),
+    muteBookmarkPrompt: (siteKey) =>
+      ipcRenderer.invoke(IpcChannels.DOWNLOAD_BOOKMARKS_MUTE_PROMPT, siteKey),
+    onBookmarksUpdated: (listener) => subscribe(IpcChannels.DOWNLOAD_BOOKMARKS_UPDATED, listener),
+    getBrowserState: () => ipcRenderer.invoke(IpcChannels.DOWNLOAD_BROWSER_GET_STATE),
+    openBrowser: (url) => ipcRenderer.invoke(IpcChannels.DOWNLOAD_BROWSER_OPEN, url),
+    navigateBrowser: (url) => ipcRenderer.invoke(IpcChannels.DOWNLOAD_BROWSER_NAVIGATE, url),
+    goBackBrowser: () => ipcRenderer.invoke(IpcChannels.DOWNLOAD_BROWSER_BACK),
+    goForwardBrowser: () => ipcRenderer.invoke(IpcChannels.DOWNLOAD_BROWSER_FORWARD),
+    reloadBrowser: () => ipcRenderer.invoke(IpcChannels.DOWNLOAD_BROWSER_RELOAD),
+    setBrowserBounds: (bounds) => ipcRenderer.invoke(IpcChannels.DOWNLOAD_BROWSER_SET_BOUNDS, bounds),
+    popoutBrowser: (url) => ipcRenderer.invoke(IpcChannels.DOWNLOAD_BROWSER_POPOUT, url),
+    bookmarkCurrentBrowserPage: () =>
+      ipcRenderer.invoke(IpcChannels.DOWNLOAD_BROWSER_BOOKMARK_CURRENT),
+    closeBrowser: () => ipcRenderer.invoke(IpcChannels.DOWNLOAD_BROWSER_CLOSE),
+    onBrowserStateUpdated: (listener) => subscribe(IpcChannels.DOWNLOAD_BROWSER_STATE, listener)
   },
   updater: {
     getStatus: () => ipcRenderer.invoke(IpcChannels.APP_UPDATE_GET_STATUS),
