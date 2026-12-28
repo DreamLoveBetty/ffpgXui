@@ -11,6 +11,11 @@ import type {
   HotUpdateStatus
 } from '../../shared/types';
 import { createErrorInfo } from '../ffmpeg/errorTranslator';
+import {
+  fetchWithRetry,
+  isElectronRuntime,
+  resolveProxiedFetch
+} from '../download/electronProxyFetch';
 import { extractTarGz } from './tarGz';
 import {
   compareSemver,
@@ -75,7 +80,8 @@ async function defaultFetchBytes(url: string, options: FetchUpdateBytesOptions):
     throw new Error(`Unsupported update URL protocol: ${parsed.protocol}`);
   }
 
-  if (options.proxyMode === 'custom' && options.proxyUrl?.trim()) {
+  // Non-Electron CLI/test fallback for custom proxy; inside Electron we use Chromium BoringSSL Session.fetch
+  if (!isElectronRuntime() && options.proxyMode === 'custom' && options.proxyUrl?.trim()) {
     const curlCmd = process.platform === 'win32' ? 'curl.exe' : 'curl';
     options.onProgress?.(20);
     const maxTimeSec = String(Math.max(5, Math.ceil(options.timeoutMs / 1000)));
@@ -84,6 +90,11 @@ async function defaultFetchBytes(url: string, options: FetchUpdateBytesOptions):
       [
         '--http1.1',
         '-fsSL',
+        '--retry',
+        '3',
+        '--retry-all-errors',
+        '--retry-delay',
+        '1',
         '--max-filesize',
         String(options.maxBytes),
         '--connect-timeout',
@@ -97,7 +108,7 @@ async function defaultFetchBytes(url: string, options: FetchUpdateBytesOptions):
       ],
       {
         encoding: 'buffer',
-        timeout: options.timeoutMs + 2000,
+        timeout: options.timeoutMs + 5000,
         windowsHide: true,
         maxBuffer: options.maxBytes + 64 * 1024
       }
@@ -110,25 +121,16 @@ async function defaultFetchBytes(url: string, options: FetchUpdateBytesOptions):
     return buf;
   }
 
-  type FetchLike = (targetUrl: string, init?: RequestInit) => Promise<Response>;
-  let fetchFn: FetchLike = (targetUrl, init) => globalThis.fetch(targetUrl, init);
-
-  if (options.proxyMode === 'system' && Boolean(process.versions.electron)) {
-    try {
-      const electron = await import('electron');
-      if (electron.net && typeof electron.net.fetch === 'function') {
-        const netFetch = electron.net.fetch.bind(electron.net);
-        fetchFn = (targetUrl, init) => netFetch(targetUrl, init);
-      }
-    } catch {
-      // Fallback to Node global fetch in unit tests
-    }
-  }
-
-  const res = await fetchFn(url, {
-    redirect: 'follow',
-    signal: AbortSignal.timeout(options.timeoutMs)
-  });
+  const fetchFn = await resolveProxiedFetch(options.proxyMode, options.proxyUrl);
+  const res = await fetchWithRetry(
+    fetchFn,
+    url,
+    () => ({
+      redirect: 'follow',
+      signal: AbortSignal.timeout(options.timeoutMs)
+    }),
+    { retries: 2, baseDelayMs: 400 }
+  );
 
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} ${res.statusText}`);

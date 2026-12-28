@@ -13,6 +13,11 @@ import type {
 import { createErrorInfo } from '../ffmpeg/errorTranslator';
 import { cacheRemoteThumbnail } from './downloadThumbnailCache';
 import {
+  fetchWithRetry,
+  isElectronRuntime,
+  resolveProxiedFetch
+} from './electronProxyFetch';
+import {
   normalizeLooseUrlInput,
   normalizePlatformUrl,
   resolveSiteGroupingFromUrl
@@ -146,37 +151,36 @@ async function defaultFetchPageMetadata(
   url: string,
   settings?: AppSettings
 ): Promise<{ title?: string; ogImageUrl?: string } | null> {
-  if (settings?.downloadProxyMode === 'custom' && settings.downloadProxyUrl?.trim()) {
+  if (!isElectronRuntime() && settings?.downloadProxyMode === 'custom' && settings.downloadProxyUrl?.trim()) {
     return null;
   }
 
-  let fetchFn: typeof fetch = globalThis.fetch;
-  if (settings?.downloadProxyMode === 'system') {
-    try {
-      const electron = await import('electron');
-      if (electron?.net && typeof electron.net.fetch === 'function') {
-        fetchFn = electron.net.fetch as unknown as typeof fetch;
-      }
-    } catch {
-      // Non-Electron unit test environment
-    }
-  }
+  const fetchFn = await resolveProxiedFetch(
+    settings?.downloadProxyMode ?? 'system',
+    settings?.downloadProxyUrl
+  );
 
   try {
-    const response = await fetchFn(url, {
-      redirect: 'follow',
-      signal: AbortSignal.timeout(HTML_META_TIMEOUT_MS),
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        Accept: 'text/html,application/xhtml+xml'
-      }
-    });
+    const response = await fetchWithRetry(
+      fetchFn,
+      url,
+      () => ({
+        redirect: 'follow',
+        signal: AbortSignal.timeout(HTML_META_TIMEOUT_MS),
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml'
+        }
+      }),
+      { retries: 1, baseDelayMs: 300 }
+    );
     if (!response.ok) return null;
     const contentType = response.headers.get('content-type') ?? '';
     if (!contentType.toLowerCase().includes('text/html')) return null;
     const html = (await response.text()).slice(0, 120_000);
-    return extractHtmlPageMetadata(html, response.url || url);
+    const base = /^https?:\/\//i.test(response.url ?? '') ? response.url : url;
+    return extractHtmlPageMetadata(html, base);
   } catch {
     return null;
   }

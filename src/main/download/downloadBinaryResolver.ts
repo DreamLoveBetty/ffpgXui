@@ -14,6 +14,11 @@ import type {
   YtDlpUpdateProgress
 } from '../../shared/types';
 import { createErrorInfo } from '../ffmpeg/errorTranslator';
+import {
+  fetchWithRetry,
+  isElectronRuntime,
+  resolveProxiedFetch
+} from './electronProxyFetch';
 
 const execFileAsync = promisify(execFile);
 
@@ -831,21 +836,8 @@ async function computeSha256(filePath: string): Promise<string> {
   return hash.digest('hex').toLowerCase();
 }
 
-type FetchLike = (targetUrl: string, init?: RequestInit) => Promise<Response>;
-
-async function resolveFetchFn(proxyMode: DownloadProxyMode): Promise<FetchLike> {
-  if (proxyMode === 'system' && Boolean(process.versions.electron)) {
-    try {
-      const electron = await import('electron');
-      if (electron.net && typeof electron.net.fetch === 'function') {
-        const netFetch = electron.net.fetch.bind(electron.net);
-        return (targetUrl, init) => netFetch(targetUrl, init);
-      }
-    } catch {
-      // Fallback to globalThis.fetch outside Electron
-    }
-  }
-  return (targetUrl, init) => globalThis.fetch(targetUrl, init);
+function shouldUseCliCurl(proxyMode: DownloadProxyMode, proxyUrl?: string | null): boolean {
+  return !isElectronRuntime() && proxyMode === 'custom' && Boolean(proxyUrl?.trim());
 }
 
 async function fetchTextWithProxy(
@@ -854,7 +846,7 @@ async function fetchTextWithProxy(
   proxyUrl?: string | null,
   timeoutMs = 20000
 ): Promise<string> {
-  if (proxyMode === 'custom' && proxyUrl?.trim()) {
+  if (shouldUseCliCurl(proxyMode, proxyUrl)) {
     const curlCmd = process.platform === 'win32' ? 'curl.exe' : 'curl';
     const { stdout } = await execFileAsync(
       curlCmd,
@@ -866,9 +858,12 @@ async function fetchTextWithProxy(
         '--max-time',
         String(Math.max(5, Math.ceil(timeoutMs / 1000))),
         '--retry',
-        '2',
+        '3',
+        '--retry-all-errors',
+        '--retry-delay',
+        '1',
         '--proxy',
-        proxyUrl.trim(),
+        proxyUrl!.trim(),
         '--',
         url
       ],
@@ -877,11 +872,16 @@ async function fetchTextWithProxy(
     return stdout;
   }
 
-  const fetchFn = await resolveFetchFn(proxyMode);
-  const res = await fetchFn(url, {
-    redirect: 'follow',
-    signal: AbortSignal.timeout(timeoutMs)
-  });
+  const fetchFn = await resolveProxiedFetch(proxyMode, proxyUrl);
+  const res = await fetchWithRetry(
+    fetchFn,
+    url,
+    () => ({
+      redirect: 'follow',
+      signal: AbortSignal.timeout(timeoutMs)
+    }),
+    { retries: 2, baseDelayMs: 400 }
+  );
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} ${res.statusText} while fetching ${url}`);
   }
@@ -901,7 +901,7 @@ async function probeRangeSupport(
   proxyMode: DownloadProxyMode,
   proxyUrl: string | null
 ): Promise<{ supported: boolean; totalBytes: number | null; finalUrl: string }> {
-  if (proxyMode === 'custom' && proxyUrl) {
+  if (shouldUseCliCurl(proxyMode, proxyUrl)) {
     const curlCmd = process.platform === 'win32' ? 'curl.exe' : 'curl';
     const nullDev = process.platform === 'win32' ? 'NUL' : '/dev/null';
     try {
@@ -915,7 +915,7 @@ async function probeRangeSupport(
           '--max-time',
           '20',
           '--proxy',
-          proxyUrl,
+          proxyUrl!,
           '-r',
           '0-0',
           '-D',
@@ -941,27 +941,33 @@ async function probeRangeSupport(
   }
 
   try {
-    const fetchFn = await resolveFetchFn(proxyMode);
-    const res = await fetchFn(url, {
-      redirect: 'follow',
-      headers: { Range: 'bytes=0-0' },
-      signal: AbortSignal.timeout(20000)
-    });
+    const fetchFn = await resolveProxiedFetch(proxyMode, proxyUrl);
+    const res = await fetchWithRetry(
+      fetchFn,
+      url,
+      () => ({
+        redirect: 'follow',
+        headers: { Range: 'bytes=0-0' },
+        signal: AbortSignal.timeout(20000)
+      }),
+      { retries: 2, baseDelayMs: 400 }
+    );
     const totalFromRange = parseContentRangeTotal(res.headers.get('content-range'));
     const totalFromLength = Number.parseInt(res.headers.get('content-length') ?? '', 10);
     await res.body?.cancel().catch(() => undefined);
+    const finalUrl = /^https?:\/\//i.test(res.url ?? '') ? res.url : url;
 
     if (res.status === 206 && totalFromRange) {
       return {
         supported: true,
         totalBytes: totalFromRange,
-        finalUrl: res.url || url
+        finalUrl
       };
     }
     return {
       supported: false,
       totalBytes: Number.isFinite(totalFromLength) && totalFromLength > 0 ? totalFromLength : null,
-      finalUrl: res.url || url
+      finalUrl
     };
   } catch {
     return { supported: false, totalBytes: null, finalUrl: url };
@@ -977,7 +983,7 @@ async function downloadRangeChunk(options: {
   proxyUrl: string | null;
   onBytes: (delta: number) => void;
 }): Promise<void> {
-  if (options.proxyMode === 'custom' && options.proxyUrl) {
+  if (shouldUseCliCurl(options.proxyMode, options.proxyUrl)) {
     const curlCmd = process.platform === 'win32' ? 'curl.exe' : 'curl';
     await new Promise<void>((resolvePromise, rejectPromise) => {
       const child = spawn(
@@ -1056,12 +1062,17 @@ async function downloadRangeChunk(options: {
     return;
   }
 
-  const fetchFn = await resolveFetchFn(options.proxyMode);
-  const res = await fetchFn(options.url, {
-    redirect: 'follow',
-    headers: { Range: `bytes=${options.start}-${options.end}` },
-    signal: AbortSignal.timeout(180000)
-  });
+  const fetchFn = await resolveProxiedFetch(options.proxyMode, options.proxyUrl);
+  const res = await fetchWithRetry(
+    fetchFn,
+    options.url,
+    () => ({
+      redirect: 'follow',
+      headers: { Range: `bytes=${options.start}-${options.end}` },
+      signal: AbortSignal.timeout(180000)
+    }),
+    { retries: 1, baseDelayMs: 400 }
+  );
   if (res.status !== 206 || !res.body) {
     await res.body?.cancel().catch(() => undefined);
     throw new Error(`HTTP ${res.status} while downloading range ${options.start}-${options.end}`);
@@ -1091,7 +1102,7 @@ async function downloadSingleStream(
   knownTotalBytes: number | null,
   onProgress: (downloadedBytes: number, totalBytes?: number) => void
 ): Promise<void> {
-  if (proxyMode === 'custom' && proxyUrl) {
+  if (shouldUseCliCurl(proxyMode, proxyUrl)) {
     const curlCmd = process.platform === 'win32' ? 'curl.exe' : 'curl';
     const fh = await open(destPath, 'w');
     let downloaded = 0;
@@ -1113,7 +1124,7 @@ async function downloadSingleStream(
             '--max-time',
             '180',
             '--proxy',
-            proxyUrl,
+            proxyUrl!,
             '--',
             url
           ],
@@ -1168,11 +1179,16 @@ async function downloadSingleStream(
     return;
   }
 
-  const fetchFn = await resolveFetchFn(proxyMode);
-  const res = await fetchFn(url, {
-    redirect: 'follow',
-    signal: AbortSignal.timeout(180000)
-  });
+  const fetchFn = await resolveProxiedFetch(proxyMode, proxyUrl);
+  const res = await fetchWithRetry(
+    fetchFn,
+    url,
+    () => ({
+      redirect: 'follow',
+      signal: AbortSignal.timeout(180000)
+    }),
+    { retries: 2, baseDelayMs: 500 }
+  );
   if (!res.ok || !res.body) {
     throw new Error(`HTTP ${res.status} ${res.statusText} while downloading ${url}`);
   }

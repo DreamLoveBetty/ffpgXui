@@ -3,6 +3,11 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { AppSettings, DownloadPlatform } from '../../shared/types';
+import {
+  fetchWithRetry,
+  isElectronRuntime,
+  resolveProxiedFetch
+} from './electronProxyFetch';
 
 const execFileAsync = promisify(execFile);
 
@@ -105,7 +110,11 @@ async function fetchBufferViaCurl(
   const curlCmd = process.platform === 'win32' ? 'curl.exe' : 'curl';
   const maxTimeSec = String(Math.max(2, Math.ceil(timeoutMs / 1000)));
   const args = [
+    '--http1.1',
     '-fsSL',
+    '--retry',
+    '2',
+    '--retry-all-errors',
     '--max-filesize',
     String(MAX_THUMBNAIL_BYTES),
     '--connect-timeout',
@@ -131,33 +140,27 @@ async function fetchBufferViaCurl(
   return Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout);
 }
 
-async function fetchBufferWithSystemOrDirect(
+async function fetchBufferWithProxiedFetch(
   url: string,
   headers: Record<string, string>,
   proxyMode: AppSettings['downloadProxyMode'],
+  proxyUrl: string | null | undefined,
   timeoutMs: number
 ): Promise<Buffer> {
-  type FetchLike = (targetUrl: string, init?: RequestInit) => Promise<Response>;
-  let fetchFn: FetchLike = (targetUrl, init) => globalThis.fetch(targetUrl, init);
-
-  // Prefer Electron's Chromium network stack for `system` mode so OS proxy/PAC settings apply
-  if (proxyMode === 'system' && Boolean(process.versions.electron)) {
-    try {
-      const electron = await import('electron');
-      if (electron.net && typeof electron.net.fetch === 'function') {
-        const netFetch = electron.net.fetch.bind(electron.net);
-        fetchFn = (targetUrl, init) => netFetch(targetUrl, init);
-      }
-    } catch {
-      // Fallback to Node global fetch in unit tests or headless contexts
-    }
-  }
-
-  const res = await fetchFn(url, {
-    redirect: 'follow',
-    headers,
-    signal: AbortSignal.timeout(timeoutMs)
-  });
+  const fetchFn = await resolveProxiedFetch(proxyMode, proxyUrl);
+  const res = await fetchWithRetry(
+    fetchFn,
+    url,
+    () => ({
+      redirect: 'follow',
+      headers,
+      ...(headers['Referer']
+        ? { referrer: headers['Referer'], referrerPolicy: 'unsafe-url' as const }
+        : {}),
+      signal: AbortSignal.timeout(timeoutMs)
+    }),
+    { retries: 1, baseDelayMs: 300 }
+  );
 
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
@@ -193,9 +196,15 @@ export async function cacheRemoteThumbnail(
     const headers = getThumbnailRequestHeaders(options.platform, options.refererUrl);
 
     const buf =
-      options.proxyMode === 'custom' && options.proxyUrl?.trim()
+      !isElectronRuntime() && options.proxyMode === 'custom' && options.proxyUrl?.trim()
         ? await fetchBufferViaCurl(options.url, headers, options.proxyUrl.trim(), timeoutMs)
-        : await fetchBufferWithSystemOrDirect(options.url, headers, options.proxyMode, timeoutMs);
+        : await fetchBufferWithProxiedFetch(
+            options.url,
+            headers,
+            options.proxyMode,
+            options.proxyUrl,
+            timeoutMs
+          );
 
     if (buf.length === 0 || buf.length > MAX_THUMBNAIL_BYTES) {
       return null;

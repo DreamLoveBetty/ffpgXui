@@ -14,6 +14,7 @@ import {
   writeHotUpdateStateSync
 } from '@main/updater/hotUpdateState';
 import { HotUpdateManager } from '@main/updater/hotUpdateManager';
+import { fetchWithRetry } from '@main/download/electronProxyFetch';
 import { createTarGz, extractTarGz } from '@main/updater/tarGz';
 import { DEFAULT_APP_SETTINGS, type HotUpdateManifest } from '@shared/types';
 
@@ -357,5 +358,41 @@ describe('Zero-Signing Hot Update Engine (tarGz, Boot State Machine, HotUpdateMa
     expect(extracted).toContain('renderer/index.html');
     expect(extracted).not.toContain('main/app.js.map');
     expect(validateExtractedBundleDirSync(unpackDir, '0.1.9', '0.1.2')?.version).toBe('0.1.9');
+  });
+
+  it('retries transient TLS/network errors and HTTP 503 responses in fetchWithRetry', async () => {
+    let attempts = 0;
+    const recovered = await fetchWithRetry(
+      async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error('SSL_ERROR_SYSCALL in connection to github.com:443');
+        }
+        if (attempts === 2) {
+          return new Response('temporary outage', { status: 503 });
+        }
+        return new Response('ok-payload', { status: 200 });
+      },
+      'https://github.com/DreamLoveBetty/ffpgXui/releases/latest/download/hotupdate-manifest.json',
+      () => ({ redirect: 'follow' }),
+      { retries: 2, baseDelayMs: 0 }
+    );
+    expect(attempts).toBe(3);
+    expect(recovered.status).toBe(200);
+    expect(await recovered.text()).toBe('ok-payload');
+
+    let failingAttempts = 0;
+    await expect(
+      fetchWithRetry(
+        async () => {
+          failingAttempts += 1;
+          throw new Error('persistent failure');
+        },
+        'https://example.invalid/update',
+        () => ({}),
+        { retries: 2, baseDelayMs: 0 }
+      )
+    ).rejects.toThrow('persistent failure');
+    expect(failingAttempts).toBe(3);
   });
 });
