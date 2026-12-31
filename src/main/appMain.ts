@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, nativeImage, type MenuItemConstructorOptions 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { IpcChannels } from '../shared/ipc';
+import { applyGlobalUserAgentFallback } from './download/browserHeaders';
 import { registerIpcHandlers, type IpcContext, type IpcRegistrar } from './ipc';
 import { registerBatchIpc } from './ipc/batchIpc';
 import { registerDownloadIpc } from './ipc/downloadIpc';
@@ -361,6 +362,8 @@ function bindAppLifecycleOnce(): void {
  */
 export async function startApp(bootContext: HotUpdateBootContext): Promise<void> {
   await app.whenReady();
+
+  applyGlobalUserAgentFallback(app);
 
   activeBootContext = bootContext;
   (globalThis as { __ffpgxBootContext?: HotUpdateBootContext }).__ffpgxBootContext = bootContext;

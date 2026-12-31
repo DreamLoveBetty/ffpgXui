@@ -7,6 +7,7 @@ import type {
   InlineBrowserState
 } from '../../shared/types';
 import { createErrorInfo } from '../ffmpeg/errorTranslator';
+import { installConsistentClientHintsOnSession } from './browserHeaders';
 import {
   detectPlatformFromUrl,
   normalizeLooseUrlInput,
@@ -161,8 +162,7 @@ export class InlineBrowserManager {
     };
     this.emitState();
 
-    const cleanUa = this.getCleanChromeUa(view);
-    void view.webContents.loadURL(targetUrl, { userAgent: cleanUa }).catch((err) => {
+    void view.webContents.loadURL(targetUrl).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
       if (!msg.includes('ERR_ABORTED')) {
         this.state = {
@@ -303,8 +303,7 @@ export class InlineBrowserManager {
       'electron'
     );
     const partitionSession = electronSession.fromPartition(partitionName);
-    const cleanUa = this.sanitizeUserAgent(partitionSession.getUserAgent());
-    partitionSession.setUserAgent(cleanUa);
+    installConsistentClientHintsOnSession(partitionSession);
 
     const popout = new ElectronBrowserWindow({
       width: 1180,
@@ -331,12 +330,12 @@ export class InlineBrowserManager {
     popout.webContents.setWindowOpenHandler(({ url }) => {
       const decision = decideWindowOpenAction(popout.webContents.getURL() || resolvedUrl, url);
       if (decision === 'navigate-in-place') {
-        void popout.loadURL(url, { userAgent: cleanUa });
+        void popout.loadURL(url);
       }
       return { action: 'deny' };
     });
 
-    void popout.loadURL(resolvedUrl, { userAgent: cleanUa }).catch(() => undefined);
+    void popout.loadURL(resolvedUrl).catch(() => undefined);
 
     // Hide & mute the inline view so audio does not double-play
     this.setBounds({ ...this.lastBounds, visible: false });
@@ -388,8 +387,7 @@ export class InlineBrowserManager {
       'electron'
     );
     const partitionSession = electronSession.fromPartition(partitionName);
-    const cleanUa = this.sanitizeUserAgent(partitionSession.getUserAgent());
-    partitionSession.setUserAgent(cleanUa);
+    installConsistentClientHintsOnSession(partitionSession);
 
     const view = new ElectronWebContentsView({
       webPreferences: {
@@ -418,14 +416,14 @@ export class InlineBrowserManager {
     view.setVisible(shouldShow);
     view.webContents.setAudioMuted(!shouldShow);
 
-    this.bindViewEvents(view, cleanUa);
+    this.bindViewEvents(view);
     this.view = view;
     this.attachedWindow = mainWindow;
     this.currentPartition = partitionName;
     return view;
   }
 
-  private bindViewEvents(view: WebContentsView, cleanUa: string): void {
+  private bindViewEvents(view: WebContentsView): void {
     const wc = view.webContents;
 
     const refreshMeta = (overrideUrl?: string, overrideTitle?: string) => {
@@ -450,7 +448,7 @@ export class InlineBrowserManager {
       const current = wc.getURL() || this.state.url;
       const decision = decideWindowOpenAction(current, url);
       if (decision === 'navigate-in-place') {
-        void wc.loadURL(url, { userAgent: cleanUa }).catch(() => undefined);
+        void wc.loadURL(url).catch(() => undefined);
       } else if (decision === 'block-ad') {
         this.state = {
           ...this.state,
@@ -487,6 +485,7 @@ export class InlineBrowserManager {
 
     wc.on('did-finish-load', () => {
       if (this.view !== view || wc.isDestroyed()) return;
+      void wc.session?.cookies?.flushStore?.().catch(() => undefined);
       const liveUrl = wc.getURL();
       const liveTitle = wc.getTitle();
       if (liveUrl) {
@@ -534,18 +533,17 @@ export class InlineBrowserManager {
     }
   }
 
-  private getCleanChromeUa(view: WebContentsView): string {
-    return this.sanitizeUserAgent(view.webContents.getUserAgent());
-  }
-
-  private sanitizeUserAgent(rawUa: string): string {
-    return rawUa.replace(/\sElectron\/[^\s]+/g, '').replace(/\sffpgxui\/[^\s]+/gi, '');
-  }
-
   private destroyViewOnly(): void {
     if (this.view) {
       const oldView = this.view;
       this.view = null;
+      try {
+        if (!oldView.webContents.isDestroyed()) {
+          void oldView.webContents.session?.cookies?.flushStore?.().catch(() => undefined);
+        }
+      } catch {
+        // Ignore cookie flush errors during teardown
+      }
       try {
         if (this.attachedWindow && !this.attachedWindow.isDestroyed()) {
           this.attachedWindow.contentView.removeChildView(oldView);

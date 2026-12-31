@@ -1092,6 +1092,30 @@ process.exit(0);
       });
     }
   });
+
+  it('passes --user-agent to yt-dlp only when an explicit session userAgent is supplied', () => {
+    const withoutUa = buildYtDlpDownloadArgs({
+      url: 'https://example.com/video/1',
+      outputDir: '/tmp/out',
+      qualityPreset: 'best',
+      proxyMode: 'direct',
+      cookiesFilePath: '/tmp/cookies.txt'
+    });
+    expect(withoutUa).not.toContain('--user-agent');
+
+    const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/156.0.8078.129 Safari/537.36';
+    const withUa = buildYtDlpDownloadArgs({
+      url: 'https://example.com/video/1',
+      outputDir: '/tmp/out',
+      qualityPreset: 'best',
+      proxyMode: 'direct',
+      cookiesFilePath: '/tmp/cookies.txt',
+      userAgent: ua
+    });
+    const uaFlagIdx = withUa.indexOf('--user-agent');
+    expect(uaFlagIdx).toBeGreaterThan(-1);
+    expect(withUa[uaFlagIdx + 1]).toBe(ua);
+  });
 });
 
 async function waitUntil(predicate: () => Promise<boolean>, timeoutMs = 6000): Promise<void> {

@@ -2,6 +2,7 @@ import { app } from 'electron';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { applyGlobalUserAgentFallback } from './download/browserHeaders';
 import {
   getUpdatesRootDir,
   resolveHotBootPlanSync,
@@ -48,6 +49,7 @@ function resolveShellVersion(): string {
  */
 async function bootstrapShell(): Promise<void> {
   await app.whenReady();
+  applyGlobalUserAgentFallback(app);
 
   const shellVersion = resolveShellVersion();
   const allowHotLoad =

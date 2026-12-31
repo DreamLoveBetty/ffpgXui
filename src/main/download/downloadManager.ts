@@ -74,6 +74,7 @@ export interface BuildYtDlpDownloadArgsInput {
   proxyMode: AppSettings['downloadProxyMode'];
   proxyUrl?: string | null;
   cookiesFilePath?: string | null;
+  userAgent?: string | null;
 }
 
 /**
@@ -130,6 +131,7 @@ export function buildCommonYtDlpArgs(input: {
   proxyMode: AppSettings['downloadProxyMode'];
   proxyUrl?: string | null;
   cookiesFilePath?: string | null;
+  userAgent?: string | null;
 }): string[] {
   const args: string[] = ['--no-warnings', '--no-color'];
 
@@ -149,6 +151,10 @@ export function buildCommonYtDlpArgs(input: {
 
   if (input.cookiesFilePath) {
     args.push('--cookies', input.cookiesFilePath);
+  }
+
+  if (input.userAgent?.trim()) {
+    args.push('--user-agent', input.userAgent.trim());
   }
 
   return args;
@@ -384,6 +390,10 @@ export class DownloadManager {
       url
     );
     const usedAuth = Boolean(cookiesFilePath);
+    const sessionUserAgent =
+      cookiesFilePath && detectedPlatform === 'other'
+        ? await this.deps.cookieManager.getSessionUserAgentForTask('other')
+        : null;
 
     const commonArgs = buildCommonYtDlpArgs({
       ffmpegPath: engine.ffmpegPath,
@@ -391,7 +401,8 @@ export class DownloadManager {
       jsRuntimePath: engine.jsRuntimePath,
       proxyMode: settings.downloadProxyMode,
       proxyUrl: settings.downloadProxyUrl,
-      cookiesFilePath
+      cookiesFilePath,
+      userAgent: sessionUserAgent
     });
 
     const args = [...commonArgs, '--dump-single-json', '--no-playlist', '--skip-download', '--', url];
@@ -742,6 +753,10 @@ export class DownloadManager {
         task.normalizedUrl
       );
       task.usedAuth = Boolean(cookiesFilePath);
+      const sessionUserAgent =
+        cookiesFilePath && task.platform === 'other'
+          ? await this.deps.cookieManager.getSessionUserAgentForTask('other')
+          : null;
 
       const args = buildYtDlpDownloadArgs({
         url: task.normalizedUrl,
@@ -754,7 +769,8 @@ export class DownloadManager {
         jsRuntimePath: engine.jsRuntimePath,
         proxyMode: settings.downloadProxyMode,
         proxyUrl: settings.downloadProxyUrl,
-        cookiesFilePath
+        cookiesFilePath,
+        userAgent: sessionUserAgent
       });
 
       let detectedHeight = 0;

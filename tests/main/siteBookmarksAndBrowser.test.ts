@@ -15,6 +15,13 @@ import {
   buildElectronProxyConfig,
   decideWindowOpenAction
 } from '../../src/main/download/inlineBrowserManager';
+import {
+  applyGlobalUserAgentFallback,
+  buildChromiumClientHints,
+  buildChromiumSecChUa,
+  installConsistentClientHintsOnSession,
+  sanitizeBrowserUserAgent
+} from '../../src/main/download/browserHeaders';
 
 describe('Site Bookmarks & Inline Browser', () => {
   const tempDirs: string[] = [];
@@ -212,5 +219,104 @@ describe('Site Bookmarks & Inline Browser', () => {
       )
     ).toBe('block-ad');
     expect(decideWindowOpenAction('https://vimeo.com/', 'about:blank')).toBe('block');
+  });
+
+  it('sanitizes Electron UA globally and keeps HTTPS Sec-CH-UA Client Hints consistent across document navigations, fetches, and reloads', () => {
+    const rawElectronUa =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) ffpgxui/0.1.7 Chrome/156.0.8078.129 Electron/45.6.2 Safari/537.36';
+    const expectedCleanUa =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.129 Safari/537.36';
+
+    expect(sanitizeBrowserUserAgent(rawElectronUa)).toBe(expectedCleanUa);
+
+    const mockApp = { userAgentFallback: rawElectronUa };
+    expect(applyGlobalUserAgentFallback(mockApp)).toBe(expectedCleanUa);
+    expect(mockApp.userAgentFallback).toBe(expectedCleanUa);
+
+    // Matches Blink's deterministic Chromium 156 grease brand list & OS platform
+    expect(buildChromiumSecChUa('156.0.8078.129')).toBe('"Not:A-Brand";v="8", "Chromium";v="156"');
+    expect(buildChromiumClientHints({ chromeVersion: '156.0.8078.129', platform: 'darwin' })).toEqual({
+      secChUa: '"Not:A-Brand";v="8", "Chromium";v="156"',
+      secChUaMobile: '?0',
+      secChUaPlatform: '"macOS"'
+    });
+    expect(buildChromiumClientHints({ chromeVersion: '156.0.8078.129', platform: 'win32' })).toEqual({
+      secChUa: '"Not:A-Brand";v="8", "Chromium";v="156"',
+      secChUaMobile: '?0',
+      secChUaPlatform: '"Windows"'
+    });
+
+    let currentUa = rawElectronUa;
+    let listenerRegistrations = 0;
+    let activeListener:
+      | ((
+          details: { requestHeaders: Record<string, string> },
+          cb: (res: { requestHeaders?: Record<string, string> }) => void
+        ) => void)
+      | null = null;
+
+    const mockSession = {
+      getUserAgent: () => currentUa,
+      setUserAgent: (ua: string) => {
+        currentUa = ua;
+      },
+      webRequest: {
+        onBeforeSendHeaders: (
+          _filter: { urls: string[] },
+          listener: (
+            details: { requestHeaders: Record<string, string> },
+            cb: (res: { requestHeaders?: Record<string, string> }) => void
+          ) => void
+        ) => {
+          listenerRegistrations += 1;
+          activeListener = listener;
+        }
+      }
+    };
+
+    // Idempotent installation on the same session
+    expect(
+      installConsistentClientHintsOnSession(mockSession, {
+        chromeVersion: '156.0.8078.129',
+        platform: 'darwin'
+      })
+    ).toBe(expectedCleanUa);
+    expect(installConsistentClientHintsOnSession(mockSession)).toBe(expectedCleanUa);
+    expect(listenerRegistrations).toBe(1);
+    expect(currentUa).toBe(expectedCleanUa);
+    expect(activeListener).not.toBeNull();
+
+    // 1. Top-level HTTPS navigation/reload missing Sec-CH-UA* receives exact Blink Client Hints
+    let docHeaders: Record<string, string> | undefined;
+    activeListener!(
+      { requestHeaders: { 'User-Agent': expectedCleanUa } },
+      (res) => {
+        docHeaders = res.requestHeaders;
+      }
+    );
+    expect(docHeaders?.['Sec-CH-UA']).toBe('"Not:A-Brand";v="8", "Chromium";v="156"');
+    expect(docHeaders?.['Sec-CH-UA-Mobile']).toBe('?0');
+    expect(docHeaders?.['Sec-CH-UA-Platform']).toBe('"macOS"');
+
+    // 2. Blink subresource fetch carrying native Sec-CH-UA self-calibrates cached hints
+    activeListener!(
+      {
+        requestHeaders: {
+          'sec-ch-ua': '"Not)A;Brand";v="99", "Chromium";v="157"',
+          'sec-ch-ua-mobile': '?0',
+          'sec-ch-ua-platform': '"macOS"'
+        }
+      },
+      () => undefined
+    );
+
+    let reloadHeaders: Record<string, string> | undefined;
+    activeListener!(
+      { requestHeaders: { 'User-Agent': expectedCleanUa } },
+      (res) => {
+        reloadHeaders = res.requestHeaders;
+      }
+    );
+    expect(reloadHeaders?.['Sec-CH-UA']).toBe('"Not)A;Brand";v="99", "Chromium";v="157"');
   });
 });

@@ -6,6 +6,10 @@ import type { BrowserWindow, Cookie } from 'electron';
 import type { DownloadPlatform, PlatformAuthState } from '../../shared/types';
 import type { OpenLoginWindowResponse } from '../../shared/ipc';
 import { createErrorInfo } from '../ffmpeg/errorTranslator';
+import {
+  installConsistentClientHintsOnSession,
+  sanitizeBrowserUserAgent
+} from './browserHeaders';
 import { PLATFORM_META, SUPPORTED_DOWNLOAD_PLATFORMS } from './platformDetector';
 
 export interface NetscapeCookieInput {
@@ -221,14 +225,7 @@ export class CookieSessionManager {
 
     const { BrowserWindow: ElectronBrowserWindow, session: electronSession } = await import('electron');
     const partitionSession = electronSession.fromPartition(meta.partitionName);
-
-    // Strip Electron/app tokens from UA so platforms (especially Google/YouTube & XHS)
-    // treat the isolated window as a normal desktop Chrome browser.
-    const defaultUa = partitionSession.getUserAgent();
-    const cleanChromeUa = defaultUa
-      .replace(/\sElectron\/[^\s]+/g, '')
-      .replace(/\sffpgxui\/[^\s]+/gi, '');
-    partitionSession.setUserAgent(cleanChromeUa);
+    installConsistentClientHintsOnSession(partitionSession);
 
     const loginWin = new ElectronBrowserWindow({
       width: 560,
@@ -254,7 +251,7 @@ export class CookieSessionManager {
     // Allow OAuth/QR popups within the same isolated session partition
     loginWin.webContents.setWindowOpenHandler(({ url }) => {
       if (url.startsWith('http://') || url.startsWith('https://')) {
-        void loginWin.loadURL(url, { userAgent: cleanChromeUa });
+        void loginWin.loadURL(url);
       }
       return { action: 'deny' };
     });
@@ -333,7 +330,7 @@ export class CookieSessionManager {
         void finish(true);
       });
 
-      void loginWin.loadURL(loginUrl, { userAgent: cleanChromeUa }).catch(() => {
+      void loginWin.loadURL(loginUrl).catch(() => {
         // User can still navigate or close window if initial load fails due to proxy
       });
     });
@@ -480,6 +477,30 @@ export class CookieSessionManager {
       // Fallback to cached exported temp cookie file if present (e.g. non-Electron test harness)
       const cachedPath = join(this.tempCookiesDir, `${platform}.txt`);
       return existsSync(cachedPath) ? cachedPath : null;
+    }
+  }
+
+  /**
+   * Returns the built-in browser partition's sanitized Chrome User-Agent for generic (`other`)
+   * tasks using live Electron session cookies (e.g. `cf_clearance` bound to UA).
+   */
+  async getSessionUserAgentForTask(platform: DownloadPlatform): Promise<string | null> {
+    if (platform !== 'other' || !process.versions.electron) {
+      return null;
+    }
+    if (!this.authMap) {
+      await this.load();
+    }
+    if (this.authMap?.[platform]?.authSource === 'cookies-file') {
+      return null;
+    }
+    try {
+      const { session: electronSession } = await import('electron');
+      const partitionSession = electronSession.fromPartition(PLATFORM_META.other.partitionName);
+      const ua = sanitizeBrowserUserAgent(partitionSession.getUserAgent());
+      return ua || null;
+    } catch {
+      return null;
     }
   }
 
