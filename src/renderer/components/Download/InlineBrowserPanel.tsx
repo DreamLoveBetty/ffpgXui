@@ -9,7 +9,6 @@ import {
   Globe,
   Loader2,
   Lock,
-  PanelLeft,
   RotateCw,
   ShieldAlert,
   X
@@ -21,20 +20,18 @@ import { normalizeClientBookmarkUrl } from '@renderer/utils/downloadHelpers';
 
 export interface InlineBrowserPanelProps {
   browserState: InlineBrowserState;
-  sidebarVisible: boolean;
-  onToggleSidebar: () => void;
+  backLabel?: string;
   onBackToBookmarks: () => void;
 }
 
 /**
- * Hosts the native Electron `WebContentsView` inside the Online Download right workspace,
- * syncing DOM viewport bounds via ResizeObserver and hiding/muting automatically whenever
- * any React modal overlays the window or the panel unmounts.
+ * Hosts the native Electron `WebContentsView` across the full Online Download right workspace
+ * (2-column layout), syncing DOM viewport bounds via ResizeObserver and hiding/muting
+ * automatically whenever any React modal overlays the window or the panel unmounts.
  */
 export function InlineBrowserPanel({
   browserState,
-  sidebarVisible,
-  onToggleSidebar,
+  backLabel = '返回收藏',
   onBackToBookmarks
 }: InlineBrowserPanelProps) {
   const activeModule = useWorkspaceStore((s) => s.activeModule);
@@ -43,6 +40,7 @@ export function InlineBrowserPanel({
   const pendingProjectLoad = useWorkspaceStore((s) => s.pendingProjectLoad);
 
   const isAccountModalOpen = useDownloadStore((s) => s.isAccountModalOpen);
+  const isSupportedSitesModalOpen = useDownloadStore((s) => s.isSupportedSitesModalOpen);
   const bookmarks = useDownloadStore((s) => s.bookmarks);
   const isBookmarkingBrowserPage = useDownloadStore((s) => s.isBookmarkingBrowserPage);
   const isStarting = useDownloadStore((s) => s.isStarting);
@@ -64,7 +62,11 @@ export function InlineBrowserPanel({
   }, [browserState.url]);
 
   const isObscuredByModal =
-    isSettingsOpen || isExportOpen || Boolean(pendingProjectLoad) || isAccountModalOpen;
+    isSettingsOpen ||
+    isExportOpen ||
+    Boolean(pendingProjectLoad) ||
+    isAccountModalOpen ||
+    isSupportedSitesModalOpen;
   const shouldDisplayNativeView =
     activeModule === 'online-download' && browserState.isOpen && !isObscuredByModal;
 
@@ -104,7 +106,7 @@ export function InlineBrowserPanel({
       window.removeEventListener('resize', pushBounds);
       void api.setBrowserBounds({ x: 0, y: 0, width: 0, height: 0, visible: false });
     };
-  }, [shouldDisplayNativeView, sidebarVisible, browserState.url]);
+  }, [shouldDisplayNativeView, browserState.url]);
 
   const normalizedCurrent = browserState.url ? normalizeClientBookmarkUrl(browserState.url) : '';
   const isCurrentBookmarked = Boolean(
@@ -135,19 +137,7 @@ export function InlineBrowserPanel({
             className="glass-chip pressable flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold text-ink-2 hover:text-ink"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>返回收藏</span>
-          </button>
-
-          <button
-            type="button"
-            aria-label={sidebarVisible ? '收起站点文件夹栏' : '展开站点文件夹栏'}
-            title={sidebarVisible ? '收起站点文件夹栏' : '展开站点文件夹栏'}
-            onClick={onToggleSidebar}
-            className={`glass-chip pressable flex h-7 w-7 items-center justify-center rounded-lg ${
-              sidebarVisible ? 'text-ink' : 'text-ink-muted'
-            }`}
-          >
-            <PanelLeft className="h-3.5 w-3.5" />
+            <span>{backLabel}</span>
           </button>
 
           <div className="mx-0.5 h-4 w-px bg-line/[0.1]" aria-hidden="true" />

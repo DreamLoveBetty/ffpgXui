@@ -70,6 +70,12 @@ export function LeftIconRail() {
           t.status === 'merging'
       ).length
   );
+  const subView = useDownloadStore((s) => s.subView);
+  const selectedFolderSiteKey = useDownloadStore((s) => s.selectedFolderSiteKey);
+  const isBrowserOpen = useDownloadStore((s) => s.browserState.isOpen);
+  const setSubView = useDownloadStore((s) => s.setSubView);
+  const selectBookmarkFolder = useDownloadStore((s) => s.selectBookmarkFolder);
+  const openBrowserView = useDownloadStore((s) => s.openBrowserView);
 
   const isBatchActive = activeModule === 'batch-edit' || activeModule === 'batch-convert';
   const isOnlineDownloadActive = activeModule === 'online-download';
@@ -79,7 +85,7 @@ export function LeftIconRail() {
       aria-label="主功能导航"
       className="glass-panel flex w-[82px] shrink-0 flex-col items-center justify-between px-1.5 py-3"
     >
-      <div className="flex w-full flex-col items-center gap-1">
+      <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto">
         {PRIMARY_NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = item.matches(activeModule);
@@ -145,7 +151,7 @@ export function LeftIconRail() {
             <button
               type="button"
               onClick={() => setActiveModule('batch-edit')}
-              className={`rounded-lg px-1 py-1 text-[10px] font-medium transition-all ${
+              className={`whitespace-nowrap rounded-lg px-1 py-1 text-[10px] font-medium transition-all ${
                 activeModule === 'batch-edit'
                   ? 'glass-segment-thumb font-semibold'
                   : 'text-ink-3 hover:text-ink'
@@ -156,7 +162,7 @@ export function LeftIconRail() {
             <button
               type="button"
               onClick={() => setActiveModule('batch-convert')}
-              className={`rounded-lg px-1 py-1 text-[10px] font-medium transition-all ${
+              className={`whitespace-nowrap rounded-lg px-1 py-1 text-[10px] font-medium transition-all ${
                 activeModule === 'batch-convert'
                   ? 'glass-segment-thumb font-semibold'
                   : 'text-ink-3 hover:text-ink'
@@ -203,9 +209,67 @@ export function LeftIconRail() {
             在线下载
           </span>
         </button>
+
+        {isOnlineDownloadActive && (
+          <div
+            role="group"
+            aria-label="在线下载子视图"
+            className="glass-segment-track mt-1 flex w-full flex-col gap-0.5 rounded-xl p-1"
+          >
+            <button
+              type="button"
+              aria-current={subView === 'queue' ? 'page' : undefined}
+              onClick={() => setSubView('queue')}
+              className={`whitespace-nowrap rounded-lg px-1 py-1 text-[10px] font-medium transition-all ${
+                subView === 'queue'
+                  ? 'glass-segment-thumb font-semibold'
+                  : 'text-ink-3 hover:text-ink'
+              }`}
+            >
+              下载队列
+            </button>
+            <button
+              type="button"
+              aria-current={subView === 'bookmarks' ? 'page' : undefined}
+              onClick={() => {
+                if (subView !== 'bookmarks') {
+                  setSubView('bookmarks');
+                } else if (selectedFolderSiteKey) {
+                  selectBookmarkFolder(null);
+                }
+              }}
+              className={`whitespace-nowrap rounded-lg px-1 py-1 text-[10px] font-medium transition-all ${
+                subView === 'bookmarks'
+                  ? 'glass-segment-thumb font-semibold'
+                  : 'text-ink-3 hover:text-ink'
+              }`}
+            >
+              站点收藏
+            </button>
+            <button
+              type="button"
+              aria-current={subView === 'browser' ? 'page' : undefined}
+              onClick={() => openBrowserView()}
+              className={`relative flex flex-col items-center justify-center whitespace-nowrap rounded-lg px-1 py-1 text-[10px] font-medium transition-all ${
+                subView === 'browser'
+                  ? 'glass-segment-thumb font-semibold'
+                  : 'text-ink-3 hover:text-ink'
+              }`}
+            >
+              <span>内置浏览</span>
+              {isBrowserOpen && (
+                <span
+                  aria-hidden="true"
+                  data-testid="browser-active-bar"
+                  className="mt-0.5 h-[2px] w-6 rounded-full bg-emerald-500"
+                />
+              )}
+            </button>
+          </div>
+        )}
       </div>
 
-      <div className="flex w-full flex-col items-center gap-2">
+      <div className="flex w-full shrink-0 flex-col items-center gap-2 pt-2">
         <ThemeToggle />
         <div
           data-testid="sidebar-app-version"

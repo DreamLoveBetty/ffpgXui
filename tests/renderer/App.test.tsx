@@ -21,6 +21,7 @@ import {
 } from '@shared/types';
 import type { WindowApi } from '@shared/ipc';
 import App from '@renderer/App';
+import { SUPPORTED_SITES } from '@renderer/data/supportedSites';
 import { useDownloadStore } from '@renderer/stores/useDownloadStore';
 import {
   createInitialSubtitlePreviewState,
@@ -927,7 +928,9 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
       ytDlpUpdateProgress: null,
       loggingInPlatform: null,
       isAccountModalOpen: false,
+      isSupportedSitesModalOpen: false,
       subView: 'queue',
+      browserReturnSubView: 'bookmarks',
       bookmarks: { folders: [], mutedPromptSiteKeys: [] },
       selectedFolderSiteKey: null,
       folderSearchQuery: '',
@@ -2798,6 +2801,33 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
     expect(folderGrid.className).toContain('lg:grid-cols-5');
     expect(within(folderGrid).getByText('Vimeo')).toBeInTheDocument();
     expect(within(folderGrid).getByText('vimeo.com · 1 个')).toBeInTheDocument();
+
+    // Verify seamless dual-layer SVG folder geometry & centered 1-item fan with backing sheets
+    const vimeoFolder = folderGrid.querySelector('[data-site-folder="vimeo.com"]') as HTMLElement;
+    expect(vimeoFolder).not.toBeNull();
+    expect(within(vimeoFolder).getByTestId('folder-back-svg').querySelectorAll('path').length).toBe(1);
+    expect(within(vimeoFolder).getByTestId('folder-front-svg').querySelectorAll('path').length).toBe(2);
+    const fanContainer = within(vimeoFolder).getByTestId('folder-preview-fan');
+    const primaryCards = fanContainer.querySelectorAll('[data-preview-kind="card"]');
+    const backingSheets = fanContainer.querySelectorAll('[data-preview-kind="backing"]');
+    expect(primaryCards.length).toBe(1);
+    expect(backingSheets.length).toBe(2);
+    expect((primaryCards[0] as HTMLElement).style.left).toBe('28%');
+
+    // Verify action menu elevates stacking context & renames cleanly
+    fireEvent.click(within(vimeoFolder).getByRole('button', { name: '更多操作 Vimeo' }));
+    expect(vimeoFolder.className).toContain('z-30');
+    fireEvent.click(within(vimeoFolder).getByRole('button', { name: '重命名文件夹' }));
+    const renameInput = within(vimeoFolder).getByLabelText('编辑站点文件夹名称');
+    fireEvent.change(renameInput, { target: { value: 'Vimeo 精选' } });
+    fireEvent.keyDown(renameInput, { key: 'Enter' });
+    await waitFor(() => {
+      expect(api.download.renameBookmarkFolder).toHaveBeenCalledWith({
+        siteKey: 'vimeo.com',
+        siteName: 'Vimeo 精选',
+        color: undefined
+      });
+    });
   });
 
   it('expands a site folder into the 3-column 4-cards-per-row layout and opens pages in the built-in browser with one-click download', async () => {
@@ -2865,7 +2895,14 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
     render(<App />);
     const nav = screen.getByRole('navigation', { name: '主功能导航' });
     fireEvent.click(within(nav).getByRole('button', { name: '在线下载' }));
-    fireEvent.click(screen.getByRole('button', { name: /站点收藏/ }));
+
+    // Verify Online Download expands submenu (下载队列 / 站点收藏 / 内置浏览) directly under 在线下载
+    const downloadSubNav = within(nav).getByRole('group', { name: '在线下载子视图' });
+    expect(within(downloadSubNav).getByRole('button', { name: '下载队列' })).toBeInTheDocument();
+    expect(within(downloadSubNav).getByRole('button', { name: '站点收藏' })).toBeInTheDocument();
+    expect(within(downloadSubNav).getByRole('button', { name: '内置浏览' })).toBeInTheDocument();
+
+    fireEvent.click(within(downloadSubNav).getByRole('button', { name: '站点收藏' }));
 
     // State 1: Click 哔哩哔哩 folder pocket -> enters State 2 3-column layout
     const biliFolderBtn = await screen.findByRole('button', { name: /打开站点文件夹 哔哩哔哩/ });
@@ -2874,6 +2911,7 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
     const middleSidebar = await screen.findByRole('complementary', { name: '站点收藏文件夹列表' });
     expect(within(middleSidebar).getByText('哔哩哔哩')).toBeInTheDocument();
     expect(within(middleSidebar).getByText('PornHub')).toBeInTheDocument();
+    expect(within(middleSidebar).getAllByTestId('mini-folder-svg').length).toBeGreaterThanOrEqual(2);
 
     const pagesGrid = screen.getByTestId('folder-pages-grid');
     expect(pagesGrid.className).toContain('lg:grid-cols-4');
@@ -2884,7 +2922,7 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
     fireEvent.click(within(middleSidebar).getByRole('button', { name: /PornHub/ }));
     expect(screen.getByText('PH Sample Page')).toBeInTheDocument();
 
-    // Click "内置浏览" on card -> opens State 3 built-in WebContentsView browser
+    // Click "内置浏览" on card -> opens full-width 2-column built-in WebContentsView browser (no middle folder drawer)
     const phCard = document.querySelector('[data-bookmark-card="bm_p1"]') as HTMLElement;
     fireEvent.click(within(phCard).getByRole('button', { name: '内置浏览' }));
 
@@ -2896,6 +2934,12 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
 
     const browserWorkspace = await screen.findByLabelText('内置浏览器工作区');
     expect(within(browserWorkspace).getByTestId('inline-browser-viewport')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('complementary', { name: '站点收藏文件夹列表' })
+    ).not.toBeInTheDocument();
+    const browserSubBtn = within(downloadSubNav).getByRole('button', { name: '内置浏览' });
+    expect(browserSubBtn.className).toContain('whitespace-nowrap');
+    expect(within(browserSubBtn).getByTestId('browser-active-bar')).toBeInTheDocument();
 
     // One-click bookmark & download current browser page
     fireEvent.click(within(browserWorkspace).getByRole('button', { name: /下载当前页视频/ }));
@@ -2907,10 +2951,81 @@ describe('ffpgXui M1/M2 Workbench UI', () => {
       );
     });
 
-    // Return back to bookmarks & back to State 1 overview
+    // Return back to bookmarks (State 2) & click left submenu 「站点收藏」 again to return to State 1 overview
     fireEvent.click(within(browserWorkspace).getByRole('button', { name: '返回收藏' }));
-    const sidebarAgain = await screen.findByRole('complementary', { name: '站点收藏文件夹列表' });
-    fireEvent.click(within(sidebarAgain).getByRole('button', { name: '全部文件夹' }));
+    expect(await screen.findByRole('complementary', { name: '站点收藏文件夹列表' })).toBeInTheDocument();
+    fireEvent.click(within(downloadSubNav).getByRole('button', { name: '站点收藏' }));
     expect(await screen.findByTestId('site-folders-grid')).toBeInTheDocument();
+
+    // Closing browser removes the green underline indicator bar
+    fireEvent.click(within(downloadSubNav).getByRole('button', { name: '内置浏览' }));
+    const browserAgain = await screen.findByLabelText('内置浏览器工作区');
+    fireEvent.click(within(browserAgain).getByRole('button', { name: '关闭内置浏览器' }));
+    await waitFor(() => {
+      expect(within(downloadSubNav).queryByTestId('browser-active-bar')).not.toBeInTheDocument();
+    });
+  });
+
+  it('replaces archive subtitle text with a circular ? button that opens the 1,700+ sites modal and jumps into the built-in browser', async () => {
+    expect(SUPPORTED_SITES.length).toBeGreaterThanOrEqual(1700);
+    const seenIds = new Set<string>();
+    for (const site of SUPPORTED_SITES) {
+      expect(seenIds.has(site.id.toLowerCase())).toBe(false);
+      seenIds.add(site.id.toLowerCase());
+      const parsed = new URL(site.url);
+      expect(parsed.protocol).toBe('https:');
+      expect(parsed.hostname).toContain('.');
+    }
+
+    const { api } = createMockWindowApi([]);
+    window.ffpgx = api;
+
+    render(<App />);
+
+    const nav = await screen.findByRole('navigation', { name: '主功能导航' });
+    fireEvent.click(within(nav).getByRole('button', { name: '在线下载' }));
+
+    const workspace = await screen.findByLabelText('在线视频下载工作区');
+    expect(
+      within(workspace).getByText('支持 6 大核心平台及 PornHub / XVideos / XHamster 等 1,700+ 站点')
+    ).toBeInTheDocument();
+    expect(within(workspace).queryByText(/按平台\/站点名自动建子目录归档/)).not.toBeInTheDocument();
+
+    const helpBadge = within(workspace).getByRole('button', {
+      name: '查看支持的 1,700+ 站点地址'
+    });
+    expect(helpBadge).toHaveTextContent('?');
+    expect(helpBadge.className).toContain('rounded-full');
+
+    // Open the 1,700+ supported sites directory modal
+    fireEvent.click(helpBadge);
+    const modal = await screen.findByRole('dialog', { name: '支持的 1,700+ 站点地址列表' });
+    expect(within(modal).getByText(/共 1,7\d{2} 个站点解析器/)).toBeInTheDocument();
+
+    // Search PornHub and verify real URL (plus unique-domain filter toggle)
+    const searchInput = within(modal).getByLabelText('搜索支持站点');
+    fireEvent.change(searchInput, { target: { value: 'pornhub' } });
+    expect(within(modal).getAllByText('https://www.pornhub.com').length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(within(modal).getByRole('button', { name: '仅看独立主站' }));
+    expect(within(modal).getByText('https://www.pornhub.com')).toBeInTheDocument();
+    fireEvent.click(within(modal).getByRole('button', { name: '仅看独立主站' }));
+
+    // Search 10play and click to open directly in built-in browser
+    fireEvent.change(searchInput, { target: { value: '10play' } });
+    const tenPlayUrl = within(modal).getAllByText('https://10.com.au')[0]!;
+    fireEvent.click(tenPlayUrl);
+
+    await waitFor(() => {
+      expect(api.download.openBrowser).toHaveBeenCalledWith('https://10.com.au');
+    });
+    expect(
+      screen.queryByRole('dialog', { name: '支持的 1,700+ 站点地址列表' })
+    ).not.toBeInTheDocument();
+
+    const browserWorkspace = await screen.findByLabelText('内置浏览器工作区');
+    const backBtn = within(browserWorkspace).getByRole('button', { name: '返回下载' });
+    fireEvent.click(backBtn);
+
+    expect(await screen.findByRole('heading', { name: '在线视频下载' })).toBeInTheDocument();
   });
 });

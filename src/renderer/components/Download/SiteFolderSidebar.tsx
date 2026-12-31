@@ -1,58 +1,90 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, Globe, ListVideo, Plus, Search } from 'lucide-react';
+import { ArrowLeft, Plus, Search } from 'lucide-react';
 import type { SiteBookmarkFolder } from '@shared/types';
 
 export interface SiteFolderSidebarProps {
   folders: SiteBookmarkFolder[];
   selectedSiteKey: string | null;
-  browserOpen: boolean;
   onBackToOverview: () => void;
   onSelectFolder: (siteKey: string) => void;
   onQuickAddUrl: (rawUrl: string) => Promise<boolean>;
-  onGoToQueue: () => void;
-  onGoToBrowser: () => void;
+}
+
+function darkenMiniHex(hex: string, amount = 0.18): string {
+  const clean = hex.replace('#', '').trim();
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return hex;
+  const r = Math.max(0, Math.round(parseInt(clean.slice(0, 2), 16) * (1 - amount)));
+  const g = Math.max(0, Math.round(parseInt(clean.slice(2, 4), 16) * (1 - amount)));
+  const b = Math.max(0, Math.round(parseInt(clean.slice(4, 6), 16) * (1 - amount)));
+  return `rgb(${r}, ${g}, ${b})`;
 }
 
 /**
  * Miniature tactile folder icon used inside the middle column drawer.
  */
 export function MiniFolderGlyph({ color }: { color: string }) {
+  const backColor = darkenMiniHex(color, 0.18);
   return (
-    <span className="relative inline-flex h-8 w-9 shrink-0 items-end justify-center" aria-hidden="true">
-      {/* Back plate + tab */}
-      <span
-        className="absolute inset-x-0.5 bottom-0.5 top-2 rounded-[6px] opacity-75"
-        style={{ backgroundColor: color }}
+    <svg
+      viewBox="0 0 36 32"
+      aria-hidden="true"
+      data-testid="mini-folder-svg"
+      className="h-8 w-9 shrink-0"
+    >
+      {/* Seamless Back Wall + S-Curve Tab */}
+      <path
+        d="M 1 8 A 3 3 0 0 1 4 5 L 14 5 C 16 5 16.8 8 18.8 8 L 32 8 A 3 3 0 0 1 35 11 L 35 27 A 3.5 3.5 0 0 1 31.5 30.5 L 4.5 30.5 A 3.5 3.5 0 0 1 1 27 Z"
+        fill={backColor}
       />
-      <span
-        className="absolute left-0.5 top-1 h-2 w-4 rounded-t-[4px] opacity-80"
-        style={{ backgroundColor: color }}
+      {/* Mini Peeking Paper Sheets */}
+      <rect
+        x="7"
+        y="7.5"
+        width="10.5"
+        height="11.5"
+        rx="2"
+        fill="#FFFFFF"
+        stroke="rgba(15,23,42,0.08)"
+        strokeWidth="0.6"
+        transform="rotate(-8 12.25 13.25)"
       />
-      {/* Tiny peeking paper cards */}
-      <span className="absolute left-2 top-1.5 h-3.5 w-2.5 -rotate-6 rounded-[2px] border border-black/5 bg-white/95 shadow-2xs" />
-      <span className="absolute right-2 top-1 h-3.5 w-2.5 rotate-6 rounded-[2px] border border-black/5 bg-white/95 shadow-2xs" />
-      {/* Front pocket */}
-      <span
-        className="relative z-10 h-5 w-full rounded-[7px] shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]"
-        style={{ backgroundColor: color }}
+      <rect
+        x="17.5"
+        y="7"
+        width="10.5"
+        height="11.5"
+        rx="2"
+        fill="#FFFFFF"
+        stroke="rgba(15,23,42,0.08)"
+        strokeWidth="0.6"
+        transform="rotate(7 22.75 12.75)"
       />
-    </span>
+      {/* Seamless Front Pocket with S-Curve Lip */}
+      <path
+        d="M 1 15.5 A 2.5 2.5 0 0 1 3.5 13 L 19 13 C 21 13 21.8 11 23.8 11 L 32.5 11 A 2.5 2.5 0 0 1 35 13.5 L 35 27 A 3.5 3.5 0 0 1 31.5 30.5 L 4.5 30.5 A 3.5 3.5 0 0 1 1 27 Z"
+        fill={color}
+      />
+      <path
+        d="M 2 14.8 A 2.2 2.2 0 0 1 3.5 13.4 L 19 13.4 C 21 13.4 21.8 11.4 23.8 11.4 L 32.5 11.4 A 2.2 2.2 0 0 1 34 12.8"
+        fill="none"
+        stroke="rgba(255,255,255,0.34)"
+        strokeWidth="0.8"
+        strokeLinecap="round"
+      />
+    </svg>
   );
 }
 
 /**
  * Middle column drawer (matching `AssetDrawer` proportions) shown when a site folder is expanded
- * or while browsing in the inline browser.
+ * in the 3-column bookmark view.
  */
 export function SiteFolderSidebar({
   folders,
   selectedSiteKey,
-  browserOpen,
   onBackToOverview,
   onSelectFolder,
-  onQuickAddUrl,
-  onGoToQueue,
-  onGoToBrowser
+  onQuickAddUrl
 }: SiteFolderSidebarProps) {
   const [filterText, setFilterText] = useState('');
   const [showAddForm, setShowAddForm] = useState(false);
@@ -187,30 +219,6 @@ export function SiteFolderSidebar({
             </button>
           );
         })}
-      </div>
-
-      {/* Bottom Quick Navigation Footer */}
-      <div className="grid grid-cols-2 gap-1.5 border-t border-line/[0.07] p-2.5">
-        <button
-          type="button"
-          onClick={onGoToQueue}
-          className="glass-chip pressable flex items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-semibold text-ink-2 hover:text-ink"
-        >
-          <ListVideo className="h-3 w-3" />
-          <span>下载队列</span>
-        </button>
-        <button
-          type="button"
-          onClick={onGoToBrowser}
-          className={`pressable flex items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-semibold transition-colors ${
-            browserOpen
-              ? 'bg-primary text-on-primary'
-              : 'glass-chip text-ink-2 hover:text-ink'
-          }`}
-        >
-          <Globe className="h-3 w-3" />
-          <span>内置浏览器</span>
-        </button>
       </div>
     </aside>
   );

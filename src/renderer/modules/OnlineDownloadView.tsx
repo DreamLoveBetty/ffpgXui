@@ -7,7 +7,6 @@ import {
   FolderOpen,
   Globe,
   KeyRound,
-  ListVideo,
   Loader2,
   Lock,
   LogOut,
@@ -35,6 +34,7 @@ import {
   MiniFolderGlyph,
   SiteFolderSidebar
 } from '@renderer/components/Download/SiteFolderSidebar';
+import { SupportedSitesModal } from '@renderer/components/Download/SupportedSitesModal';
 import { useDownloadStore, type DownloadStatusFilter } from '@renderer/stores/useDownloadStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import {
@@ -86,7 +86,9 @@ export function OnlineDownloadView() {
   const isStarting = useDownloadStore((s) => s.isStarting);
   const loggingInPlatform = useDownloadStore((s) => s.loggingInPlatform);
   const isAccountModalOpen = useDownloadStore((s) => s.isAccountModalOpen);
+  const isSupportedSitesModalOpen = useDownloadStore((s) => s.isSupportedSitesModalOpen);
   const subView = useDownloadStore((s) => s.subView);
+  const browserReturnSubView = useDownloadStore((s) => s.browserReturnSubView);
   const bookmarks = useDownloadStore((s) => s.bookmarks);
   const selectedFolderSiteKey = useDownloadStore((s) => s.selectedFolderSiteKey);
   const folderSearchQuery = useDownloadStore((s) => s.folderSearchQuery);
@@ -102,6 +104,7 @@ export function OnlineDownloadView() {
   const setStatusFilter = useDownloadStore((s) => s.setStatusFilter);
   const setSearchQuery = useDownloadStore((s) => s.setSearchQuery);
   const setAccountModalOpen = useDownloadStore((s) => s.setAccountModalOpen);
+  const setSupportedSitesModalOpen = useDownloadStore((s) => s.setSupportedSitesModalOpen);
   const setSubView = useDownloadStore((s) => s.setSubView);
   const selectBookmarkFolder = useDownloadStore((s) => s.selectBookmarkFolder);
   const setFolderSearchQuery = useDownloadStore((s) => s.setFolderSearchQuery);
@@ -130,7 +133,6 @@ export function OnlineDownloadView() {
   const [bookmarkUrlInput, setBookmarkUrlInput] = useState('');
   const [showFolderAddInput, setShowFolderAddInput] = useState(false);
   const [folderAddUrl, setFolderAddUrl] = useState('');
-  const [browserSidebarVisible, setBrowserSidebarVisible] = useState(true);
 
   const revealLabel = getRevealInFolderLabel(platform, 'show');
   const detectedUrls = useMemo(() => extractClientUrlsWithPlatform(rawUrlInput), [rawUrlInput]);
@@ -322,22 +324,6 @@ export function OnlineDownloadView() {
     }
   };
 
-  const handleOpenBrowserTab = () => {
-    if (browserState.isOpen && browserState.url) {
-      setSubView('browser');
-      return;
-    }
-    if (activeFolder) {
-      void openInInlineBrowser(activeFolder.homeUrl);
-      return;
-    }
-    if (bookmarks.folders[0]) {
-      void openInInlineBrowser(bookmarks.folders[0].homeUrl);
-      return;
-    }
-    setSubView('browser');
-  };
-
   const isExpandedBookmarksThreeColumn = subView === 'bookmarks' && Boolean(activeFolder);
   const isBrowserView = subView === 'browser';
 
@@ -384,87 +370,21 @@ export function OnlineDownloadView() {
     );
   };
 
-  const renderModeSwitcher = () => (
-    <div
-      role="group"
-      aria-label="在线下载视图切换"
-      className="glass-segment-track flex items-center gap-1 rounded-full p-1"
-    >
-      <button
-        type="button"
-        aria-pressed={subView === 'queue'}
-        onClick={() => setSubView('queue')}
-        className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] transition-all ${
-          subView === 'queue'
-            ? 'glass-segment-thumb font-semibold text-ink'
-            : 'font-medium text-ink-3 hover:text-ink'
-        }`}
-      >
-        <ListVideo className="h-3.5 w-3.5" />
-        <span>下载队列</span>
-        <span className="text-[10px] tabular-nums opacity-70">{tasks.length}</span>
-      </button>
-
-      <button
-        type="button"
-        aria-pressed={subView === 'bookmarks'}
-        onClick={() => setSubView('bookmarks')}
-        className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] transition-all ${
-          subView === 'bookmarks'
-            ? 'glass-segment-thumb font-semibold text-ink'
-            : 'font-medium text-ink-3 hover:text-ink'
-        }`}
-      >
-        <Star
-          className={`h-3.5 w-3.5 ${
-            subView === 'bookmarks' ? 'fill-[#EA580C] text-[#EA580C]' : ''
-          }`}
-        />
-        <span>站点收藏</span>
-        {bookmarks.folders.length > 0 && (
-          <span className="text-[10px] tabular-nums opacity-70">
-            {bookmarks.folders.length}站·{totalBookmarkedPages}页
-          </span>
-        )}
-      </button>
-
-      <button
-        type="button"
-        aria-pressed={subView === 'browser'}
-        onClick={handleOpenBrowserTab}
-        className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] transition-all ${
-          subView === 'browser'
-            ? 'glass-segment-thumb font-semibold text-ink'
-            : 'font-medium text-ink-3 hover:text-ink'
-        }`}
-      >
-        <Globe className="h-3.5 w-3.5" />
-        <span>内置浏览器</span>
-        {browserState.isOpen && (
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-        )}
-      </button>
-    </div>
-  );
-
   return (
     <section
       aria-label="在线视频下载工作区"
       className="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5"
     >
-      {/* State 2 (Expanded Folder 3-Column) & State 3 (Built-in Browser) */}
+      {/* State 2 (Expanded Folder 3-Column) & State 3 (2-Column Full-Width Built-in Browser) */}
       {isExpandedBookmarksThreeColumn && activeFolder ? (
         <div className="flex min-h-0 min-w-0 flex-1 gap-2.5">
           {/* Middle Column: Categorized Site Folders Drawer */}
           <SiteFolderSidebar
             folders={bookmarks.folders}
             selectedSiteKey={activeFolder.siteKey}
-            browserOpen={browserState.isOpen}
             onBackToOverview={() => selectBookmarkFolder(null)}
             onSelectFolder={(key) => selectBookmarkFolder(key)}
             onQuickAddUrl={(raw) => addBookmark({ rawInput: raw })}
-            onGoToQueue={() => setSubView('queue')}
-            onGoToBrowser={handleOpenBrowserTab}
           />
 
           {/* Right Column: Active Folder Header + 4-Cards-Per-Row Detailed Grid */}
@@ -591,57 +511,62 @@ export function OnlineDownloadView() {
           </div>
         </div>
       ) : isBrowserView ? (
-        <div className="flex min-h-0 min-w-0 flex-1 gap-2.5">
-          {browserSidebarVisible && bookmarks.folders.length > 0 && (
-            <SiteFolderSidebar
-              folders={bookmarks.folders}
-              selectedSiteKey={browserState.siteKey ?? selectedFolderSiteKey}
-              browserOpen={browserState.isOpen}
-              onBackToOverview={() => {
-                selectBookmarkFolder(null);
-                setSubView('bookmarks');
-              }}
-              onSelectFolder={(siteKey) => {
-                selectBookmarkFolder(siteKey);
-                setSubView('bookmarks');
-              }}
-              onQuickAddUrl={(raw) => addBookmark({ rawInput: raw })}
-              onGoToQueue={() => setSubView('queue')}
-              onGoToBrowser={() => setSubView('browser')}
-            />
-          )}
-
-          <InlineBrowserPanel
-            browserState={browserState}
-            sidebarVisible={browserSidebarVisible}
-            onToggleSidebar={() => setBrowserSidebarVisible((prev) => !prev)}
-            onBackToBookmarks={() => setSubView('bookmarks')}
-          />
-        </div>
+        <InlineBrowserPanel
+          browserState={browserState}
+          backLabel={browserReturnSubView === 'queue' ? '返回下载' : '返回收藏'}
+          onBackToBookmarks={() => setSubView(browserReturnSubView)}
+        />
       ) : (
         <>
           {/* Shared Top Header for Queue View & State 1 Folder Overview */}
           <div className="glass-panel flex flex-wrap items-center justify-between gap-3 px-5 py-3">
             <div className="flex items-center gap-3">
               <div className="glass-chip flex h-9 w-9 items-center justify-center !rounded-xl text-ink">
-                <CloudDownload className="h-4.5 w-4.5" />
+                {subView === 'bookmarks' ? (
+                  <Star className="h-4 w-4 fill-[#EA580C] text-[#EA580C]" />
+                ) : (
+                  <CloudDownload className="h-4.5 w-4.5" />
+                )}
               </div>
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-[15px] font-bold text-ink">在线视频下载</h1>
-                  <span className="glass-chip hidden px-2 py-0.5 text-[10px] font-medium text-ink-3 xl:inline-flex">
-                    YouTube · X · B站 · 小红书 · 抖音 · TikTok · 通用站点
-                  </span>
+                  <h1 className="text-[15px] font-bold text-ink">
+                    {subView === 'bookmarks' ? '站点收藏' : '在线视频下载'}
+                  </h1>
+                  {subView === 'bookmarks' ? (
+                    bookmarks.folders.length > 0 && (
+                      <span className="glass-chip px-2 py-0.5 text-[10px] font-medium tabular-nums text-ink-3">
+                        {bookmarks.folders.length} 个站点 · {totalBookmarkedPages} 个页面
+                      </span>
+                    )
+                  ) : (
+                    <span className="glass-chip hidden px-2 py-0.5 text-[10px] font-medium text-ink-3 xl:inline-flex">
+                      YouTube · X · B站 · 小红书 · 抖音 · TikTok · 通用站点
+                    </span>
+                  )}
                 </div>
-                <p className="text-[11px] text-ink-muted">
-                  {subView === 'bookmarks'
-                    ? '按站点文件夹自动归类收藏，点击文件夹展开查看全部页面并内置浏览'
-                    : '支持 6 大核心平台及 PornHub / XVideos / XHamster 等 1,700+ 站点，按平台/站点名自动建子目录归档'}
-                </p>
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+                  {subView === 'bookmarks' ? (
+                    <span>
+                      按站点主域名自动归类收藏文件夹，点击文件夹展开页面卡片，点击页面即可全宽内置浏览
+                    </span>
+                  ) : (
+                    <>
+                      <span>支持 6 大核心平台及 PornHub / XVideos / XHamster 等 1,700+ 站点</span>
+                      <button
+                        type="button"
+                        aria-label="查看支持的 1,700+ 站点地址"
+                        title="查看全部 1,700+ 支持站点地址并点击跳转内置浏览器"
+                        onClick={() => setSupportedSitesModalOpen(true)}
+                        className="glass-chip pressable inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[11px] font-bold leading-none text-ink-3 transition-colors hover:border-primary/30 hover:bg-primary hover:text-on-primary"
+                      >
+                        ?
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
-
-            {renderModeSwitcher()}
 
             <div className="flex flex-wrap items-center gap-2">
               {/* Engine Status Pill */}
@@ -1284,6 +1209,12 @@ export function OnlineDownloadView() {
           )}
         </>
       )}
+
+      <SupportedSitesModal
+        isOpen={isSupportedSitesModalOpen}
+        onClose={() => setSupportedSitesModalOpen(false)}
+        onSelectSite={(url) => void openInInlineBrowser(url)}
+      />
 
       {/* Per-Platform Isolated Account & Cookie Modal */}
       {isAccountModalOpen && (

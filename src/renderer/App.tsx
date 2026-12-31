@@ -29,6 +29,8 @@ export function App() {
   const platformInfo = useWorkspaceStore((s) => s.platformInfo);
   const initApp = useWorkspaceStore((s) => s.initApp);
   const initDownload = useDownloadStore((s) => s.initDownload);
+  const isAccountModalOpen = useDownloadStore((s) => s.isAccountModalOpen);
+  const isSupportedSitesModalOpen = useDownloadStore((s) => s.isSupportedSitesModalOpen);
   const dismissToast = useWorkspaceStore((s) => s.dismissToast);
   const theme = useThemeStore((s) => s.theme);
 
@@ -111,7 +113,11 @@ export function App() {
           role="status"
           aria-live="polite"
           className={`glass-panel-strong fixed flex max-w-md items-start gap-2.5 rounded-2xl px-4 py-2.5 ${
-            isSettingsOpen || isExportOpen || pendingProjectLoad
+            isSettingsOpen ||
+            isExportOpen ||
+            Boolean(pendingProjectLoad) ||
+            isAccountModalOpen ||
+            isSupportedSitesModalOpen
               ? 'bottom-5 right-5 z-[60]'
               : 'left-1/2 top-[62px] z-50 -translate-x-1/2'
           }`}

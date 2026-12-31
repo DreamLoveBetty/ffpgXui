@@ -67,8 +67,10 @@ interface DownloadStoreState {
   ytDlpUpdateProgress: YtDlpUpdateProgress | null;
   loggingInPlatform: DownloadPlatform | null;
   isAccountModalOpen: boolean;
+  isSupportedSitesModalOpen: boolean;
 
   subView: DownloadSubView;
+  browserReturnSubView: 'queue' | 'bookmarks';
   bookmarks: SiteBookmarksSnapshot;
   selectedFolderSiteKey: string | null;
   folderSearchQuery: string;
@@ -85,6 +87,7 @@ interface DownloadStoreState {
   setStatusFilter: (filter: DownloadStatusFilter) => void;
   setSearchQuery: (query: string) => void;
   setAccountModalOpen: (open: boolean) => void;
+  setSupportedSitesModalOpen: (open: boolean) => void;
   setSubView: (view: DownloadSubView) => void;
   selectBookmarkFolder: (siteKey: string | null) => void;
   setFolderSearchQuery: (query: string) => void;
@@ -98,6 +101,7 @@ interface DownloadStoreState {
   removeBookmarkFolder: (siteKey: string) => Promise<void>;
   removeBookmarkPage: (siteKey: string, pageId: string) => Promise<void>;
 
+  openBrowserView: () => void;
   openInInlineBrowser: (url: string) => Promise<void>;
   navigateInlineBrowser: (url: string) => Promise<void>;
   browserBack: () => Promise<void>;
@@ -182,8 +186,10 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   ytDlpUpdateProgress: null,
   loggingInPlatform: null,
   isAccountModalOpen: false,
+  isSupportedSitesModalOpen: false,
 
   subView: 'queue',
+  browserReturnSubView: 'bookmarks',
   bookmarks: EMPTY_BOOKMARKS,
   selectedFolderSiteKey: null,
   folderSearchQuery: '',
@@ -206,7 +212,14 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   setStatusFilter: (filter) => set({ statusFilter: filter }),
   setSearchQuery: (query) => set({ searchQuery: query }),
   setAccountModalOpen: (open) => set({ isAccountModalOpen: open }),
-  setSubView: (subView) => set({ subView }),
+  setSupportedSitesModalOpen: (open) => set({ isSupportedSitesModalOpen: open }),
+  setSubView: (subView) =>
+    set((state) => ({
+      subView,
+      ...(subView === 'queue' || subView === 'bookmarks'
+        ? { browserReturnSubView: subView }
+        : { browserReturnSubView: state.browserReturnSubView })
+    })),
   selectBookmarkFolder: (siteKey) =>
     set({
       selectedFolderSiteKey: siteKey,
@@ -826,10 +839,43 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
     }
   },
 
+  openBrowserView: () => {
+    const state = get();
+    const returnView =
+      state.subView === 'queue' || state.subView === 'bookmarks'
+        ? state.subView
+        : state.browserReturnSubView;
+    if (state.browserState.isOpen && state.browserState.url) {
+      set({ subView: 'browser', browserReturnSubView: returnView });
+      return;
+    }
+    const activeFolder = state.selectedFolderSiteKey
+      ? state.bookmarks.folders.find((f) => f.siteKey === state.selectedFolderSiteKey)
+      : null;
+    if (activeFolder) {
+      void get().openInInlineBrowser(activeFolder.homeUrl);
+      return;
+    }
+    if (state.bookmarks.folders[0]) {
+      void get().openInInlineBrowser(state.bookmarks.folders[0].homeUrl);
+      return;
+    }
+    set({ subView: 'browser', browserReturnSubView: returnView });
+  },
+
   openInInlineBrowser: async (url) => {
     const api = window.ffpgx?.download;
     if (!api?.openBrowser) return;
-    set({ subView: 'browser' });
+    const currentSubView = get().subView;
+    const returnView =
+      currentSubView === 'queue' || currentSubView === 'bookmarks'
+        ? currentSubView
+        : get().browserReturnSubView;
+    set({
+      subView: 'browser',
+      browserReturnSubView: returnView,
+      isSupportedSitesModalOpen: false
+    });
     const res = await api.openBrowser(url);
     if (!res.ok) {
       useWorkspaceStore.getState().showToast({
@@ -949,6 +995,6 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
     } else {
       set({ browserState: INITIAL_BROWSER_STATE });
     }
-    set({ subView: 'bookmarks' });
+    set({ subView: get().browserReturnSubView });
   }
 }));
